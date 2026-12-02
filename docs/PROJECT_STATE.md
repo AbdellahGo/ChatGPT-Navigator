@@ -1,4 +1,4 @@
-# Project state for 1.1.0
+# Project state for 1.1.1
 
 ## Delivered
 
@@ -8,6 +8,7 @@
 - Smart Anchors with pointer and keyboard selection, range and container targets, local metadata search, precise jumps, and mixed message and anchor collections.
 - Resizable, collapsible Shadow DOM sidebar with light and dark themes, keyboard controls, and RTL message text.
 - Unit, artifact, and unpacked-Chrome browser tests with synthetic conversations. Installation and security documentation are included.
+- Left-side dock and launcher, right-edge resize, loading-shell status, nested author compatibility, and isolated editors.
 
 ## Technical decisions
 
@@ -20,11 +21,13 @@
 
 ## Verification
 
-- V1.0.0 baseline passed 10 unit and artifact tests and eight Chrome browser scenarios.
-- V1.1.0 passed strict TypeScript, the production build, 15 unit and artifact tests, and 15 Chrome browser scenarios. Chrome 158 used offline synthetic fixtures and a disposable profile.
+- V1.1.0 baseline passed strict TypeScript, 15 unit and artifact tests, and 15 Chrome browser scenarios.
+- The supplied live-site snapshot was parsed locally as static HTML. It contains the opening skeleton, native rail, timeline scroll host, and pending composer, with zero rendered message-role or turn markers and zero message or turn IDs. It provides shell evidence only.
+- V1.1.1 passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 Chrome browser scenarios.
+- Synthetic regressions combine the captured shell structure with authored message markup. They test hydration, boxless and nested wrappers, isolation from a simulated native keyboard handler, precise anchors, and responsive left docking. See the security report for verification details.
 
 ## Remaining verification
 
-- Validate on live ChatGPT when the user chooses to try the extension. The selector adapter may need updates when ChatGPT changes its DOM.
+- Run the README acceptance checks on loaded authenticated ChatGPT. If a conversation still fails, collect the README's structural diagnostic after hydration. The exact cause on the reported loaded conversation is still unverified.
 - Test older supported Chrome versions and assistive technologies separately.
 

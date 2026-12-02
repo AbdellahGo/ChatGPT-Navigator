@@ -150,7 +150,7 @@ test('invalid saved data cannot restore unsafe URLs, dangling entries or invalid
   assert.equal(parsed.saved.length, 1);
   assert.deepEqual(parsed.collections[0].keys, [key]);
   assert.equal(parsed.collections[0].name, '<img src=x>');
-  assert.deepEqual(parsed.preferences, { width: 360, collapsed: false });
+  assert.deepEqual(parsed.preferences, { width: 400, collapsed: false });
   assert.deepEqual(parseState({ version: 400 }), emptyState());
 });
 

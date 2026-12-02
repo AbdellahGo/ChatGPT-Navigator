@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.1.1
+
+- Fixed message extraction for boxless wrappers, self-matching text containers, nested author markers, and unrelated editors elsewhere in a turn.
+- Recognized ChatGPT's captured timeline, native rail, composer, and opening skeleton. Added a local structural diagnostic for authenticated pages that still return an empty index.
+- Separated Navigator keyboard events from document and window handlers in ChatGPT using a local sandboxed blank frame with a closed UI shadow root.
+- Fixed anchor selection in nested response wrappers and added feedback for missing roots, stable IDs, rendered targets, ambiguous matches, embedded containers, and text ranges.
+- Moved the panel and launcher to the left, placed resize on the right edge, and reserved reversible layout space on wide viewports.
+- Kept Manifest V3 permissions and storage schema unchanged.
+
 ## 1.1.0
 
 - Added Smart Anchors for precise targets in rendered ChatGPT conversations, with pointer and keyboard selection, text ranges, local names and descriptions, and target-specific jumps.

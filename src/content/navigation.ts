@@ -1,4 +1,4 @@
-import { scrollContainer, topInset } from './dom-adapter';
+import { scrollContainer, selectionRange, topInset } from './dom-adapter';
 import type { IndexedMessage } from './message-index';
 
 function behavior(): ScrollBehavior {
@@ -51,10 +51,11 @@ export class Navigation {
   }
 
   reveal(element: HTMLElement): boolean {
-    return this.scrollTo(element, undefined, 'instant');
+    return this.scrollTo(element, selectionRange(element), 'instant');
   }
 
   jumpTo(element: HTMLElement, range?: Range, key?: string): boolean {
+    range ??= selectionRange(element);
     if (!this.scrollTo(element, range, behavior())) return false;
     if (key) this.onActive(key);
     this.clearHighlight();

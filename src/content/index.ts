@@ -3,7 +3,9 @@ import type { SavedAnchor } from '../security/anchors';
 import { type Mutation, type SavedMessage } from '../storage/model';
 import { Sidebar } from '../components/sidebar';
 import { changeSaved, openConversation, pendingMessage, savedState } from './client';
-import { conversationArea, readConversation, theme, type RenderedMessage } from './dom-adapter';
+import {
+  anchorProblem, conversationArea, conversationLoading, hasRenderedMessageMarker, readConversation, theme, type RenderedMessage,
+} from './dom-adapter';
 import { MessageIndex, resolveSaved, type IndexedMessage } from './message-index';
 import { Navigation } from './navigation';
 import { observeConversation } from './observer';
@@ -76,14 +78,18 @@ function start(): void {
       }
     },
     startAnchors: () => {
-      if (!anchorArea()) {
-        setNotice('Open a rendered conversation before selecting an anchor.');
+      const area = anchorArea();
+      if (!area) {
+        setNotice(!conversationArea(document) ? 'No conversation root was detected.' :
+          outgoingBlocked ? 'The conversation is switching. Try again when the new response is rendered.' :
+            'Open a saved conversation before selecting an anchor.');
         return;
       }
       clearSelection();
       clearNotice();
       navigator.clearHighlight();
       selection.start();
+      if (!hasRenderedMessageMarker(area)) setNotice(anchorProblem(area));
     },
     stopAnchors: () => selection.stop(),
     stepAnchor: (direction) => selection.step(direction),
@@ -125,8 +131,8 @@ function start(): void {
       if (!active) clearNotice();
     },
     reveal: (element) => { navigator.reveal(element); },
-    selected: (target) => {
-      if (chat && anchorArea()) panel.createAnchor(chat.url, target);
+    selected: (target, bounds) => {
+      if (chat && anchorArea()) panel.createAnchor(chat.url, target, bounds);
     },
     notice: setNotice,
   });
@@ -245,6 +251,9 @@ function start(): void {
     });
     lastRendered = rendered;
     const updated = index.build(rendered, chat?.id ?? 'unsaved');
+    panel.setContext(updated.length ? '' : !area ? 'No conversation root was detected.' :
+      conversationLoading(document) ? 'The conversation is still loading. Wait for the messages, then refresh if needed.' : '');
+    panel.refreshLayout();
     if (!sameIndex(messages, updated)) {
       messages = updated;
       panel.updateIndex(chat, messages, true);

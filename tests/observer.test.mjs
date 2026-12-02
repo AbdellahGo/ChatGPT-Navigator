@@ -33,7 +33,7 @@ test('observer debounces message changes and releases observers, timers and brow
   const mode = new EventTarget();
   window.matchMedia = () => mode;
   const document = { body: new ElementStub(), documentElement: new ElementStub(),
-    defaultView: window, querySelector: () => null };
+    defaultView: window, querySelectorAll: () => [] };
   const controller = new AbortController();
   const calls = { scan: 0, route: 0, theme: 0 };
   observeConversation(document, () => { calls.scan += 1; }, () => { calls.route += 1; },

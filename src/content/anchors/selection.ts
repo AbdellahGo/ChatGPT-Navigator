@@ -1,5 +1,5 @@
 import type { AnchorLocator } from '../../security/anchors';
-import { anchorCandidate, anchorCandidates, type AnchorCandidate } from '../dom-adapter';
+import { anchorCandidate, anchorCandidates, anchorProblem, selectionRange, type AnchorCandidate } from '../dom-adapter';
 import { captureAnchor } from './locator';
 
 interface SelectionActions {
@@ -8,7 +8,7 @@ interface SelectionActions {
   outline: (rect?: DOMRect) => void;
   mode: (active: boolean) => void;
   reveal: (element: HTMLElement) => void;
-  selected: (target: AnchorLocator) => void;
+  selected: (target: AnchorLocator, bounds: DOMRect) => void;
   notice: (message: string) => void;
 }
 
@@ -30,8 +30,12 @@ export class AnchorSelection {
     }, options);
     window.addEventListener('click', (event) => {
       if (!event.isTrusted || event.button !== 0) return;
-      const item = anchorCandidate(event.target, this.actions.area());
-      if (!item) return;
+      const area = this.actions.area();
+      const item = anchorCandidate(event.target, area);
+      if (!item) {
+        if (event.target instanceof Node && area?.contains(event.target)) this.actions.notice(anchorProblem(area, event.target));
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
       // Keep native text selection intact after a drag so it can be saved explicitly.
@@ -75,7 +79,7 @@ export class AnchorSelection {
     const next = at < 0 ? (direction > 0 ? 0 : items.length - 1) : (at + direction + items.length) % items.length;
     this.current = items[next];
     if (this.current) this.actions.reveal(this.current.element);
-    else this.actions.notice('There are no identifiable targets in the rendered conversation.');
+    else this.actions.notice(anchorProblem(area));
     this.draw();
   }
 
@@ -91,7 +95,7 @@ export class AnchorSelection {
     const parent = range?.startContainer.parentElement;
     const item = parent && anchorCandidate(parent, this.actions.area());
     if (!range || !item || !item.element.contains(range.endContainer)) {
-      this.actions.notice('Select text within one eligible block, then choose Use selected text.');
+      this.actions.notice('Unsupported text range. Select text within one eligible block, then choose Use selected text.');
       return;
     }
     this.choose(item, range);
@@ -102,18 +106,21 @@ export class AnchorSelection {
     if (!area || !this.session) return;
     const fresh = anchorCandidate(item.element, area);
     if (!fresh) {
-      this.actions.notice('The highlighted element is no longer available.');
+      this.actions.notice(anchorProblem(area, item.element));
       return;
     }
     const locator = captureAnchor(area, fresh, range);
     if (!locator || locator === 'ambiguous') {
       this.actions.notice(locator === 'ambiguous'
         ? 'Several elements look identical. Select a different target with distinctive content.'
-        : 'This target has no reliable locator. Select another element or a smaller text range.');
+        : range ? 'Unsupported text range. Select one contiguous range inside an identifiable text block.'
+          : fresh.type === 'embed' ? 'Unsupported embedded content. This container has no reliable visible label.'
+            : 'This target has no reliable locator. Try an element with distinctive visible content.');
       return;
     }
     this.stop();
-    this.actions.selected(locator);
+    const bounds = (range ?? selectionRange(fresh.element) ?? fresh.element).getBoundingClientRect();
+    this.actions.selected(locator, bounds);
   }
 
   private draw(): void {
@@ -121,7 +128,7 @@ export class AnchorSelection {
     this.frame = requestAnimationFrame(() => {
       this.frame = 0;
       const element = this.current?.element;
-      this.actions.outline(element?.isConnected ? element.getBoundingClientRect() : undefined);
+      this.actions.outline(element?.isConnected ? (selectionRange(element) ?? element).getBoundingClientRect() : undefined);
     });
   }
 }

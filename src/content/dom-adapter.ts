@@ -2,20 +2,24 @@ import { isIdentifier } from '../security/validation';
 import { ANCHOR_TEXT_LIMIT, type AnchorOwner, type AnchorType } from '../security/anchors';
 
 const ROLE = '[data-message-author-role]';
-const TURN = '[data-turn]';
+const TURN = '[data-turn="user"],[data-turn="assistant"],[data-turn="tool"],[data-turn="system"]';
 const USER = '[data-message-author-role="user"], [data-turn="user"]';
 const TEXT = ['[data-message-content]', '.user-message-bubble-color .whitespace-pre-wrap', '.whitespace-pre-wrap', '.user-message-bubble-color'];
 const HIDDEN = '[hidden], [aria-hidden="true"], [inert]';
 const ATTACHMENTS = '[data-attachment-id], [data-testid*="attachment"], [data-testid*="file-preview"]';
-const EXCLUDED = [
-  ROLE, TURN, HIDDEN, 'button', '[role="button"]', 'input', 'textarea', 'select', 'form',
-  '[contenteditable]', 'script', 'style', 'template', 'svg', 'iframe', 'object',
+const TEXT_EXCLUDED = [
+  TURN, HIDDEN, 'button', '[role="button"]', 'input', 'textarea', 'select', 'form',
+  '[contenteditable]', '[role="textbox"]', 'script', 'style', 'template', 'svg', 'iframe', 'object',
+  'nav,[role="toolbar"],[role="menu"],[data-composer-input],[data-thread-scroll-footer],#pending-conversation-input,#prompt-textarea',
   ATTACHMENTS, '.sr-only',
 ].join(', ');
+const EXCLUDED = ROLE + ',' + TEXT_EXCLUDED;
 const EDITOR = 'textarea, [contenteditable="true"], [role="textbox"]';
 const AREA = 'main, [role="main"]';
-const THREAD = '#thread, [data-testid="conversation-thread"]';
-const RELEVANT = [USER, AREA, THREAD].join(', ');
+const THREAD = '[data-thread-user-message-navigation-content],#thread,[data-testid="conversation-thread"]';
+const SCROLL_HOST = '.thread-scroll-container,[data-app-action-timeline-scroll]';
+const RELEVANT = [USER, AREA, THREAD, SCROLL_HOST, '[data-thread-opening-skeleton]'].join(', ');
+const OUTSIDE_CHAT = 'nav,aside,[role="navigation"],[role="toolbar"],[role="menu"],[role="dialog"],[data-thread-scroll-footer],[data-composer-input],#prompt-textarea,#pending-conversation-input';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
 const TABLES = 'table,[role="table"]';
 const LISTS = 'ul,ol,dl,[role="list"]';
@@ -38,25 +42,43 @@ export interface RenderedMessage {
 }
 
 export function conversationArea(document: Document): HTMLElement | null {
-  const main = document.querySelector<HTMLElement>(AREA);
-  if (!main) return null;
-  return main.matches(THREAD) ? main : main.querySelector<HTMLElement>(THREAD) ?? main;
+  const mains = [...document.querySelectorAll<HTMLElement>(AREA)].filter(rendered);
+  let fallback: HTMLElement | null = null;
+  for (const main of mains) {
+    const scopes = [main, ...main.querySelectorAll<HTMLElement>(THREAD + ',' + SCROLL_HOST)];
+    const usable = scopes.filter((scope) => !scope.closest(OUTSIDE_CHAT) && rendered(scope));
+    const ranked = [ ...usable.filter((scope) => scope.matches(THREAD)),
+      ...usable.filter((scope) => scope.matches(SCROLL_HOST) && !scope.matches(THREAD)), main ];
+    for (const scope of ranked) {
+      const marker = scope.querySelector(TURN + ',' + ROLE);
+      if (marker && (!marker.closest(OUTSIDE_CHAT) ||
+          [...scope.querySelectorAll(TURN + ',' + ROLE)].some((match) => !match.closest(OUTSIDE_CHAT)))) return scope;
+    }
+    fallback ??= ranked[0] ?? null;
+  }
+  return fallback;
 }
 
 function rendered(element: HTMLElement): boolean {
   if (element.closest(HIDDEN)) return false;
-  if (element.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) === false) return false;
-  const style = element.ownerDocument.defaultView?.getComputedStyle(element);
-  return style?.visibility !== 'hidden' && style?.display !== 'none';
+  const view = element.ownerDocument.defaultView;
+  for (let box: HTMLElement | null = element; box; box = box.parentElement) {
+    const style = view?.getComputedStyle(box);
+    if (style?.visibility === 'hidden' || style?.visibility === 'collapse' || style?.display === 'none' ||
+        style?.opacity === '0' || style?.contentVisibility === 'hidden') return false;
+    if (style?.display !== 'contents') return box.checkVisibility?.({ checkVisibilityCSS: true, checkOpacity: true }) !== false;
+  }
+  return false;
 }
 
-function readText(root: HTMLElement): string {
+function readText(root: HTMLElement, owner: HTMLElement): string {
   const parts: string[] = [];
   const view = root.ownerDocument.defaultView;
   function visit(parent: HTMLElement): void {
     for (const child of parent.childNodes) {
       if (child.nodeType === 3) parts.push(child.nodeValue ?? '');
-      else if (child instanceof HTMLElement && !child.matches(EXCLUDED)) {
+      else if (child instanceof HTMLElement && !child.matches(TEXT_EXCLUDED) &&
+          (!child.matches(ROLE) || authorRoot(child) === owner)) {
         const style = view?.getComputedStyle(child);
         if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse' ||
             style?.opacity === '0' || style?.contentVisibility === 'hidden') continue;
@@ -79,6 +101,38 @@ function identifier(element: Element | null, attribute: string): string | undefi
   return isIdentifier(id) ? id : undefined;
 }
 
+// Treat nested same-role wrappers as one message. A nested author with a different
+// role or a conflicting explicit ID is not a trusted part of that message.
+function authorRoot(author: HTMLElement): HTMLElement | null {
+  let root = author;
+  const role = root.getAttribute('data-message-author-role');
+  let id = identifier(root, 'data-message-id');
+  for (let outer = root.parentElement?.closest<HTMLElement>(ROLE); outer; outer = outer.parentElement?.closest<HTMLElement>(ROLE)) {
+    const outerId = identifier(outer, 'data-message-id');
+    if (outer.getAttribute('data-message-author-role') !== role || outer.closest(TURN) !== root.closest(TURN) ||
+        (id && outerId && id !== outerId)) return null;
+    id ??= outerId;
+    root = outer;
+  }
+  return root;
+}
+
+function messageIdFor(root: HTMLElement): string | undefined {
+  const own = identifier(root, 'data-message-id');
+  if (own) return own;
+  const nested = new Set<string>();
+  for (const child of root.querySelectorAll<HTMLElement>(ROLE + '[data-message-id]')) {
+    const id = identifier(child, 'data-message-id');
+    if (id && authorRoot(child) === root && rendered(child)) nested.add(id);
+  }
+  return nested.size === 1 ? [...nested][0] : undefined;
+}
+
+function owns(root: HTMLElement, candidate: HTMLElement, author: boolean): boolean {
+  const nearest = candidate.closest<HTMLElement>(ROLE);
+  return author ? !!nearest && authorRoot(nearest) === root : !nearest && candidate.closest(TURN) === root;
+}
+
 export function readConversation(area: HTMLElement | null): RenderedMessage[] {
   if (!area) return [];
   const messages: RenderedMessage[] = [];
@@ -86,25 +140,27 @@ export function readConversation(area: HTMLElement | null): RenderedMessage[] {
     if (!(element instanceof HTMLElement)) continue;
     const turn = element.closest<HTMLElement>(TURN);
     const role = element.getAttribute('data-message-author-role');
-    const authorParent = element.parentElement?.closest(ROLE);
-    if ((role !== null && role !== 'user') || authorParent ||
-        (turn && turn.getAttribute('data-turn') !== 'user') || !rendered(element)) continue;
+    if ((role !== null && (role !== 'user' || authorRoot(element) !== element)) ||
+        (turn && (turn.getAttribute('data-turn') !== 'user' || !area.contains(turn))) ||
+        element.closest(OUTSIDE_CHAT) || !rendered(element)) continue;
 
     // Prefer the explicit author wrapper when a turn provides both markers.
     if (!role && element.querySelector(ROLE)) continue;
-    if ((turn ?? element).querySelector(EDITOR)) continue;
     let textRoot: HTMLElement | undefined;
     for (const selector of TEXT) {
-      textRoot = [...element.querySelectorAll<HTMLElement>(selector)].find((candidate) =>
+      const candidates = element.matches(selector) ? [element] : [...element.querySelectorAll<HTMLElement>(selector)];
+      textRoot = candidates.find((candidate) =>
         !candidate.closest(ATTACHMENTS + ', form, [contenteditable], [role="textbox"], .sr-only') &&
-        (role ? candidate.closest(ROLE) === element : candidate.closest(TURN) === element) && rendered(candidate));
+        !candidate.closest(OUTSIDE_CHAT) && owns(element, candidate, !!role) && rendered(candidate));
       if (textRoot) break;
     }
-    const text = textRoot ? readText(textRoot) : '';
-    const messageId = identifier(element, 'data-message-id');
+    const text = textRoot ? readText(textRoot, element) : role ? readText(element, element) : '';
+    if (!text && [...element.querySelectorAll<HTMLElement>(EDITOR)].some((editor) => owns(element, editor, !!role) && rendered(editor))) continue;
+    const messageId = role ? messageIdFor(element) : identifier(element, 'data-message-id');
     const turnId = identifier(turn, 'data-turn-id');
     if (!text && !messageId && !turnId) continue;
-    messages.push({ element, text, messageId, turnId });
+    const target = textRoot && element.getBoundingClientRect().height === 0 ? textRoot : element;
+    messages.push({ element: target, text, messageId, turnId });
   }
   return messages;
 }
@@ -138,7 +194,25 @@ export function affectsConversation(change: MutationRecord, area: HTMLElement | 
 
 export const OBSERVED_ATTRIBUTES = [
   'data-message-id', 'data-turn-id', 'data-message-author-role', 'data-turn', 'class', 'style', 'hidden', 'aria-hidden', 'inert',
+  'data-thread-user-message-navigation-content', 'data-app-action-timeline-scroll', 'data-thread-opening-skeleton',
 ];
+
+export function conversationShell(document: Document) {
+  const area = conversationArea(document);
+  const main = area?.closest<HTMLElement>(AREA) ?? null;
+  return {
+    main,
+    header: main?.querySelector<HTMLElement>('header,[data-app-shell-titlebar]') ?? null,
+    nativeSidebar: document.querySelector<HTMLElement>('aside[data-app-shell-left-panel-appearance]') ??
+      document.getElementById('app-shell-sidebar'),
+    composer: main?.querySelector<HTMLElement>('[data-thread-composer-backdrop],#prompt-textarea,#pending-conversation-input,footer') ?? null,
+  };
+}
+
+export function conversationLoading(document: Document): boolean {
+  return [...document.querySelectorAll<HTMLElement>('[data-thread-opening-skeleton]')]
+    .some((element) => !!element.closest(AREA) && rendered(element));
+}
 
 export function theme(document: Document): 'light' | 'dark' {
   for (const element of [document.documentElement, document.body]) {
@@ -153,6 +227,8 @@ export function theme(document: Document): 'light' | 'dark' {
 export function scrollContainer(start: HTMLElement | null): HTMLElement | null {
   if (!start) return null;
   const view = start.ownerDocument.defaultView;
+  const known = start.closest<HTMLElement>(SCROLL_HOST);
+  if (known && rendered(known) && /^(auto|scroll|overlay)$/u.test(view?.getComputedStyle(known).overflowY ?? '')) return known;
   let candidate: HTMLElement | null = null;
   for (let element: HTMLElement | null = start; element && element !== start.ownerDocument.body; element = element.parentElement) {
     if (!/^(auto|scroll|overlay)$/u.test(view?.getComputedStyle(element).overflowY ?? '')) continue;
@@ -193,13 +269,13 @@ function anchorScope(hit: Element, area: HTMLElement): AnchorScope | undefined {
   const author = hit.closest<HTMLElement>(ROLE);
   const hitTurn = hit.closest<HTMLElement>(TURN);
   const turn = author ? author.closest<HTMLElement>(TURN) : hitTurn;
-  const root = author ?? turn;
+  const root = author ? authorRoot(author) : turn;
   const role = author ? author.getAttribute('data-message-author-role') : turn?.getAttribute('data-turn');
   if (!(root instanceof HTMLElement) || !area.contains(root) || (role !== 'assistant' && role !== 'user') ||
-      hitTurn !== turn || root.parentElement?.closest(ROLE) ||
+      hitTurn !== turn ||
       (turn && (turn.getAttribute('data-turn') !== role || !area.contains(turn))) ||
       (!author && turn?.querySelector(ROLE)) || root.closest(ANCHOR_CONTROLS)) return;
-  const messageId = identifier(author, 'data-message-id');
+  const messageId = messageIdFor(root);
   const turnId = identifier(turn, 'data-turn-id');
   if (!messageId && !turnId) return;
   return { root, owner: { role, ...(messageId && { messageId }), ...(turnId && { turnId }) } };
@@ -221,7 +297,7 @@ export function findAnchorScope(
   function byId(marker: string, attribute: string, id: string | undefined): AnchorScope[] {
     if (!isIdentifier(id)) return [];
     const scopes = new Map<HTMLElement, AnchorScope>();
-    for (const match of area.querySelectorAll<HTMLElement>(marker + '[' + attribute + '="' + CSS.escape(id) + '"]')) {
+    for (const match of area.querySelectorAll<HTMLElement>(':is(' + marker + ')[' + attribute + '="' + CSS.escape(id) + '"]')) {
       const wrappers = marker === TURN ? match.querySelectorAll<HTMLElement>(ROLE) : [];
       const nodes = wrappers.length ? wrappers : [match];
       for (const node of nodes) {
@@ -293,6 +369,37 @@ export function anchorCandidates(area: HTMLElement, scope?: AnchorScope, type?: 
     if (!candidates.has(item.element)) candidates.set(item.element, item);
   }
   return [...candidates.values()];
+}
+
+export function selectionRange(element: HTMLElement): Range | undefined {
+  if (element.getClientRects().length) return;
+  const range = element.ownerDocument.createRange();
+  range.selectNodeContents(element);
+  return range.getClientRects().length ? range : undefined;
+}
+
+export function anchorProblem(area: HTMLElement | null, hit?: EventTarget | null): string {
+  if (!area) return 'No conversation root was detected.';
+  if (hit instanceof Element && area.contains(hit)) {
+    if (hit.closest(OUTSIDE_CHAT) || hit.closest(ANCHOR_CONTROLS)) return 'This interface control cannot be anchored.';
+    const owner = hit.closest<HTMLElement>(ROLE + ',' + TURN);
+    if (!owner) return 'No eligible response contains this element.';
+    if (!rendered(owner)) return 'The target is not currently rendered.';
+    if (!anchorScope(hit, area)) return 'No stable message or turn identifier could be verified for this target.';
+    if (hit.closest('iframe,object,embed')) return 'Embedded content is unsupported. Try its outer container with Next target.';
+    return 'This element is not a supported anchor target.';
+  }
+  const responses = [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN)]
+    .filter((element) => rendered(element) && !element.closest(OUTSIDE_CHAT) &&
+      ['user', 'assistant'].includes(element.getAttribute('data-message-author-role') ?? element.getAttribute('data-turn') ?? ''));
+  if (!responses.length) return 'No eligible response is currently rendered. Wait for the chat to load or scroll to the response.';
+  if (!responses.some((element) => anchorScope(element, area))) return 'No stable message or turn identifier was found in the rendered responses.';
+  return 'No supported element was found in the rendered responses.';
+}
+
+export function hasRenderedMessageMarker(area: HTMLElement): boolean {
+  return [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN)]
+    .some((element) => rendered(element) && !element.closest(OUTSIDE_CHAT));
 }
 
 interface TextPart {

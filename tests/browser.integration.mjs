@@ -11,6 +11,7 @@ import { Browser, Page, until } from './cdp.mjs';
 const A = 'https://chatgpt.com/c/synthetic-a';
 const B = 'https://chatgpt.com/c/synthetic-b';
 const ANCHOR = 'https://chatgpt.com/c/synthetic-anchors';
+const COMPAT = 'https://chatgpt.com/c/synthetic-compat';
 const EMPTY = 'https://chatgpt.com/c/synthetic-empty';
 const OUTSIDE = 'https://example.invalid/';
 const fixture = (name) => readFileSync(new URL('fixtures/' + name + '.html', import.meta.url), 'utf8');
@@ -20,6 +21,7 @@ const fixtures = new Map([
   [A, fixtureA], [B, fixtureB], [EMPTY, '<!doctype html><title>Empty synthetic route</title><p>No main element</p>'],
   [OUTSIDE, fixtureA],
   [ANCHOR, fixture('anchor-conversation')],
+  [COMPAT, fixture('chatgpt-compat')],
 ]);
 
 async function load(browser) {
@@ -243,7 +245,7 @@ test('unpacked Chrome extension on offline synthetic conversations', { timeout: 
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'End', code: 'End', windowsVirtualKeyCode: 35 });
     assert.ok(await until(() => page.shadow(function () {
-      return this.querySelector('.resize').getAttribute('aria-valuenow') === '450';
+      return this.querySelector('.resize').getAttribute('aria-valuenow') === '550';
     }), 'keyboard resize'));
     await page.click('button', 'Collapse navigator');
     assert.ok(await until(() => page.shadow(function () { return !this.querySelector('.launcher').hidden; }), 'collapsed control'));
@@ -369,7 +371,7 @@ test('Smart Anchors in unpacked Chrome with offline synthetic responses', { time
     await clickPage(page, '#forged-target');
     assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
     await clickPage(page, '#inner-diagram', true);
-    assert.ok(await until(() => page.shadow(function () {
+    assert.ok(await until(() => page.surface(function () {
       return !this.querySelector('.anchor-outline').hidden;
     }), 'selection outline'));
     await page.evaluate('document.getElementById("target-link").addEventListener("click", event => { window.nativeLink = (window.nativeLink || 0) + 1; event.preventDefault(); });');
@@ -377,7 +379,7 @@ test('Smart Anchors in unpacked Chrome with offline synthetic responses', { time
     assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
     await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
-    assert.ok(await page.shadow(function () { return this.querySelector('.anchor-outline').hidden; }));
+    assert.ok(await page.surface(function () { return this.querySelector('.anchor-outline').hidden; }));
     await clickPage(page, '#target-link');
     assert.equal(await page.evaluate('window.nativeLink'), 1);
     await page.click('button', 'Select anchor');
@@ -432,12 +434,12 @@ test('Smart Anchors in unpacked Chrome with offline synthetic responses', { time
     await page.click('.dialog button', 'Save anchor');
     await expectText(page, '.count', '8 anchors');
     await anchorJump(page, 'Selected phrase');
-    assert.ok(await until(() => page.shadow(function () { return !this.querySelector('.range-outline').hidden; }), 'range highlight'));
+    assert.ok(await until(() => page.surface(function () { return !this.querySelector('.range-outline').hidden; }), 'range highlight'));
     await until(() => page.evaluate('scroller.scrollTop > 400'), 'scroll to the text range');
     await page.click('button', 'Select anchor');
     for (let count = 0; count < 22; count += 1) {
       await page.click('button', 'Next target');
-      const onFrame = await page.shadow(function () {
+      const onFrame = await page.surface(function () {
         const outline = this.querySelector('.anchor-outline');
         const frame = document.getElementById('target-frame');
         return !outline.hidden && Math.abs(outline.getBoundingClientRect().top - frame.getBoundingClientRect().top) < 2;
@@ -515,7 +517,7 @@ test('Smart Anchors in unpacked Chrome with offline synthetic responses', { time
     await page.click('button', 'Select anchor');
     await clickPage(page, '#target-heading', true);
     await page.evaluate('history.pushState({}, "", ' + JSON.stringify(B) + ')');
-    assert.ok(await until(() => page.shadow(function () { return this.querySelector('.anchor-outline').hidden; }), 'mode cleanup on SPA change'));
+    assert.ok(await until(() => page.surface(function () { return this.querySelector('.anchor-outline').hidden; }), 'mode cleanup on SPA change'));
     await page.navigate(B);
     await page.trigger(id);
     await expectText(page, '.count', '2 messages');
@@ -556,3 +558,216 @@ test('Smart Anchors in unpacked Chrome with offline synthetic responses', { time
   assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
 });
 
+async function keyPress(page, key, keyCode, options = {}) {
+  const { text, commands, modifiers = 0 } = options;
+  await page.send('Input.dispatchKeyEvent', {
+    type: 'keyDown', key, windowsVirtualKeyCode: keyCode, nativeVirtualKeyCode: keyCode, text, modifiers, commands,
+  });
+  await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: keyCode, modifiers });
+}
+
+async function expectField(page, selector, expected) {
+  let actual;
+  await until(async () => {
+    actual = await page.shadow(function (selector) { return this.querySelector(selector)?.value; }, selector);
+    return actual === expected;
+  }, 'isolated editable field').catch(() => assert.equal(actual, expected));
+}
+
+async function replaceField(page, selector, value) {
+  await page.click(selector);
+  await keyPress(page, 'a', 65, { modifiers: 2, commands: ['SelectAll'] });
+  if (value) await page.input(value);
+  else await keyPress(page, 'Backspace', 8);
+  await expectField(page, selector, value);
+}
+
+test('V1.1.1 shell, native keyboard and layout regression tests', { timeout: 65000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  const browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const page = await Page.create(browser, fixtures, requests, "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-src 'none'");
+  await page.navigate(COMPAT);
+
+  await t.test('loading shell is distinguished from hydrated message and anchor markup', async () => {
+    await page.trigger(id);
+    await expectText(page, '.count', '0 messages');
+    await expectIncludes(page, '.activity', 'still loading');
+    await page.click('.tab', 'Anchors');
+    await page.click('button', 'Select anchor');
+    await expectIncludes(page, '.activity', 'No eligible response');
+    await keyPress(page, 'Escape', 27);
+    assert.ok(await page.shadow(function () {
+      return [...this.querySelectorAll('button')].some((button) => button.textContent === 'Select anchor');
+    }));
+    await page.click('.tab', 'All messages');
+    await page.evaluate('document.getElementById("compat-thread").append(document.getElementById("compat-transcript").content.cloneNode(true));' +
+      'document.getElementById("compat-skeleton").remove();');
+    await expectText(page, '.count', '3 messages');
+    const texts = await page.text('.list');
+    for (const prompt of ['English French Arabic', 'A second rendered prompt.', 'Prompt with an in-turn editor outside its content.']) {
+      assert.ok(texts.includes(prompt));
+    }
+    assert.doesNotMatch(texts, /HIDDEN|UNRELATED|SPOOFED|ASSISTANT|UNSENT|MISLABELED/u);
+    await page.click('.jump', '', 1);
+    assert.ok(await until(() => page.evaluate('document.querySelector(\'[data-message-id="compat-user-two"]\').getBoundingClientRect().top < 170'),
+      'jump to a nested user wrapper'));
+  });
+
+  await t.test('native capture redirects a legacy shadow field but misses every Navigator editor', async () => {
+    await page.evaluate(String.raw`
+      (() => {
+        const composer = document.getElementById('pending-conversation-input');
+        window.hostKeys = 0;
+        window.hostPaste = 0;
+        window.addEventListener('keydown', (event) => {
+          window.hostKeys += 1;
+          if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && event.target instanceof Element &&
+              !event.target.matches('input,textarea,[contenteditable="true"]')) composer.focus();
+        }, true);
+        document.addEventListener('keydown', () => { window.hostKeys += 1; }, true);
+        document.addEventListener('paste', () => { window.hostPaste += 1; }, true);
+        const legacy = document.createElement('div');
+        const root = legacy.attachShadow({ mode: 'closed' });
+        const field = document.createElement('input');
+        root.append(field);
+        field.addEventListener('keydown', (event) => event.stopPropagation());
+        document.body.append(legacy);
+        window.legacyProbe = { field, legacy };
+        field.focus();
+      })()
+    `);
+    await keyPress(page, 'x', 88, { text: 'x' });
+    assert.equal(await page.evaluate('legacyProbe.field.value'), '');
+    assert.ok(await page.evaluate('window.hostKeys > 0'));
+    assert.equal(await page.evaluate('document.activeElement.id'), 'pending-conversation-input');
+    await page.evaluate('legacyProbe.legacy.remove(); window.hostKeys = 0; document.getElementById("pending-conversation-input").value = "HOST DRAFT";');
+
+    await page.click('.search input');
+    for (const char of 'abc') await keyPress(page, char, char.toUpperCase().charCodeAt(0), { text: char });
+    await keyPress(page, 'Backspace', 8);
+    await keyPress(page, 'ArrowLeft', 37);
+    await expectField(page, '.search input', 'ab');
+    assert.equal(await page.shadow(function () { return this.querySelector('.search input').selectionStart; }), 1);
+    await replaceField(page, '.search input', 'Français العربية English');
+    await keyPress(page, 'Escape', 27);
+    await expectField(page, '.search input', '');
+
+    await page.click('.tab', 'Collections');
+    await page.click('button', 'New collection');
+    await replaceField(page, '.dialog input.field', 'Café العربية English');
+    await keyPress(page, 'Enter', 13);
+    await expectIncludes(page, '.list', 'Café العربية English');
+    await page.click('button', 'Rename Café العربية English');
+    await replaceField(page, '.dialog input.field', 'Renommé');
+    await keyPress(page, 'Enter', 13);
+    await expectIncludes(page, '.list', 'Renommé');
+
+    await page.click('.tab', 'Anchors');
+    await page.click('button', 'Select anchor');
+    await clickPage(page, '#compat-heading', true);
+    assert.ok(await until(() => page.surface(function () {
+      return !this.querySelector('.anchor-outline').hidden;
+    }), 'heading hover highlight'));
+    await clickPage(page, '#compat-heading');
+    await expectText(page, '.anchor-kind', 'Heading');
+    assert.ok(await page.surface(function () { return !this.querySelector('.anchor-outline').hidden; }));
+    await replaceField(page, '.dialog input.field', 'Titre العربية');
+    await keyPress(page, 'Tab', 9);
+    assert.equal(await page.shadow(function () { return this.activeElement?.tagName; }), 'TEXTAREA');
+    await page.input('Description Français العربية');
+    await expectField(page, '.dialog textarea', 'Description Français العربية');
+    await page.click('button', 'Save anchor');
+    await expectIncludes(page, '.list', 'Titre العربية');
+    await replaceField(page, '.search input', 'Français');
+    await expectText(page, '.count', '1 matching anchor · 1 total');
+    await keyPress(page, 'Escape', 27);
+    await expectField(page, '.search input', '');
+    await page.click('button', 'Edit anchor Titre العربية');
+    await keyPress(page, 'Escape', 27);
+    assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
+    assert.equal(await page.evaluate('window.hostKeys'), 0);
+    assert.equal(await page.evaluate('document.getElementById("pending-conversation-input").value'), 'HOST DRAFT');
+    await page.click('.search input');
+    await page.input('fixture-clipboard');
+    await keyPress(page, 'a', 65, { modifiers: 2, commands: ['SelectAll'] });
+    await keyPress(page, 'c', 67, { modifiers: 2, commands: ['Copy'] });
+    await keyPress(page, 'Backspace', 8);
+    await expectField(page, '.search input', '');
+    await keyPress(page, 'v', 86, { modifiers: 2, commands: ['Paste'] });
+    await expectField(page, '.search input', 'fixture-clipboard');
+    assert.equal(await page.evaluate('window.hostPaste'), 0);
+    assert.equal(await page.evaluate('window.hostKeys'), 0);
+    await keyPress(page, 'Escape', 27);
+  });
+
+  await t.test('anchors resolve within nested assistant wrappers and scroll their actual timeline', async () => {
+    await page.click('.tab', 'Anchors');
+    await replaceField(page, '.search input', '');
+    await saveAnchor(page, '#compat-paragraph', 'Paragraph', 'Nested paragraph');
+    await saveAnchor(page, '#compat-code', 'Code block', 'Nested code');
+    await saveAnchor(page, '#compat-table td', 'Table', 'Nested table');
+    await saveAnchor(page, '#compat-diagram svg', 'Diagram', 'Nested diagram');
+    await saveAnchor(page, '#compat-chart canvas', 'Chart', 'Nested chart');
+    await saveAnchor(page, '#compat-image img', 'Image', 'Nested image');
+    await expectText(page, '.count', '7 anchors');
+    await page.evaluate('document.getElementById("compat-scroll").scrollTop = 0;');
+    const row = await page.shadow(function () {
+      return [...this.querySelectorAll('.anchor-row .jump')].findIndex((jump) => jump.querySelector('strong').textContent === 'Nested diagram');
+    });
+    await page.click('.anchor-row .jump', '', row);
+    await expectJump(page, '#compat-diagram', false);
+    await until(() => page.evaluate('document.getElementById("compat-scroll").scrollTop > 400'), 'timeline scroll');
+    await page.click('button', 'Select anchor');
+    await page.evaluate('document.querySelectorAll("#compat-thread [data-message-id],[data-turn-id]").forEach((el) => { el.removeAttribute("data-message-id"); el.removeAttribute("data-turn-id"); });');
+    await clickPage(page, '#compat-heading');
+    await expectIncludes(page, '.activity', 'No stable message or turn identifier');
+    await page.click('button', 'Cancel selection');
+  });
+
+  await t.test('left dock avoids the native rail and composer, resizes rightward and restores the page', async () => {
+    const geometry = () => page.surface(function () {
+      const frame = this.querySelector('iframe').getBoundingClientRect();
+      const rail = document.querySelector('aside').getBoundingClientRect();
+      const composer = document.querySelector('[data-thread-composer-backdrop]').getBoundingClientRect();
+      const timeline = document.getElementById('compat-scroll').getBoundingClientRect();
+      return { x: frame.left, y: frame.top, width: frame.width, right: frame.right, bottom: frame.bottom,
+        rail: rail.right, composerTop: composer.top, composerLeft: composer.left, timeline: timeline.left };
+    });
+    const desktop = await geometry();
+    assert.equal(desktop.width, 400);
+    assert.ok(desktop.x >= desktop.rail && desktop.right <= desktop.timeline);
+    assert.ok(desktop.right <= desktop.composerLeft || desktop.bottom <= desktop.composerTop);
+    const point = await page.shadow(function () {
+      const grip = this.querySelector('.resize').getBoundingClientRect();
+      const frame = this.querySelector('.resize').ownerDocument.defaultView.frameElement.getBoundingClientRect();
+      return { x: frame.left + grip.left + grip.width / 2, y: frame.top + grip.top + grip.height / 2 };
+    });
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', buttons: 1, clickCount: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x + 36, y: point.y, button: 'left', buttons: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: point.x + 36, y: point.y, button: 'left', clickCount: 1 });
+    assert.ok(await until(async () => (await geometry()).width > 420, 'rightward pointer resize'));
+    await keyPress(page, 'ArrowRight', 39);
+    assert.ok(await until(async () => (await geometry()).width >= 445, 'rightward keyboard resize'));
+    await page.click('button', 'Collapse navigator');
+    assert.equal((await geometry()).width, 44);
+    assert.ok((await geometry()).x < 260);
+    assert.equal(await page.evaluate('document.querySelector("main").style.paddingLeft'), '12px');
+    await page.click('button', 'Expand ChatGPT Navigator');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 620, height: 680, deviceScaleFactor: 1, mobile: false });
+    await until(async () => { const bounds = await geometry(); return bounds.right <= 620 && bounds.bottom <= bounds.composerTop; },
+      'responsive placement above the composer');
+    await page.click('button', 'Close navigator');
+    assert.deepEqual(await page.roots(), []);
+    assert.equal(await page.evaluate('document.querySelector("main").style.paddingLeft'), '12px');
+  });
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});

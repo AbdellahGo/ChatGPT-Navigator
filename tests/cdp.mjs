@@ -115,7 +115,8 @@ export class Page {
     this.sessionId = sessionId;
   }
 
-  static async create(browser, fixtures, requests) {
+  static async create(browser, fixtures, requests,
+    policy = "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-src 'self'") {
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true });
     const page = new Page(browser, targetId, sessionId);
@@ -128,7 +129,7 @@ export class Page {
         ? page.send('Fetch.fulfillRequest', { requestId, responseCode: 200,
           responseHeaders: [
             { name: 'Content-Type', value: 'text/html; charset=utf-8' },
-            { name: 'Content-Security-Policy', value: "default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; frame-src 'self'" },
+            { name: 'Content-Security-Policy', value: policy },
           ], body: Buffer.from(fixture).toString('base64') })
         : page.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
       void response.catch(() => undefined);
@@ -162,21 +163,43 @@ export class Page {
     await this.browser.send('Extensions.triggerAction', { id, targetId: tab?.targetId ?? this.targetId });
   }
 
-  async roots() {
+  async surfaces() {
     const { root } = await this.send('DOM.getDocument', { depth: -1, pierce: true });
-    const results = [];
-    function visit(node) {
+    const controls = [];
+    let overlay;
+    function visit(node, inPanel = false) {
       for (const shadow of node.shadowRoots ?? []) {
-        if (shadow.shadowRootType === 'closed') results.push(shadow.nodeId);
+        if (shadow.shadowRootType === 'closed') {
+          if (inPanel) controls.push(shadow.nodeId);
+          else if (shadow.children?.some((child) => child.nodeName === 'IFRAME' && child.attributes?.includes('ChatGPT Navigator'))) {
+            overlay = shadow.nodeId;
+          }
+        }
+        visit(shadow, inPanel);
       }
-      for (const child of node.children ?? []) visit(child);
+      if (node.contentDocument && node.nodeName === 'IFRAME' && node.attributes?.includes('ChatGPT Navigator')) {
+        visit(node.contentDocument, true);
+      }
+      for (const child of node.children ?? []) visit(child, inPanel);
     }
     visit(root);
-    return results;
+    return { controls, overlay };
+  }
+
+  async roots() {
+    return (await this.surfaces()).controls;
   }
 
   async shadow(body, ...args) {
     const root = (await this.roots())[0];
+    return this.callRoot(root, body, args);
+  }
+
+  async surface(body, ...args) {
+    return this.callRoot((await this.surfaces()).overlay, body, args);
+  }
+
+  async callRoot(root, body, args) {
     if (!root) return undefined;
     const { object } = await this.send('DOM.resolveNode', { nodeId: root });
     try {
@@ -200,7 +223,8 @@ export class Page {
       if (!item || item.disabled || !item.checkVisibility()) return null;
       item.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       const rect = item.getBoundingClientRect();
-      return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+      const frame = item.ownerDocument.defaultView.frameElement.getBoundingClientRect();
+      return { x: frame.left + rect.x + rect.width / 2, y: frame.top + rect.y + rect.height / 2 };
     }, selector, label, offset), label || selector);
     for (const type of ['mousePressed', 'mouseReleased']) {
       await this.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });

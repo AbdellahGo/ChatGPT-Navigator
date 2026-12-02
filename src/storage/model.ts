@@ -57,7 +57,7 @@ export type Mutation =
   | { action: 'reset' };
 
 export function emptyState(): State {
-  return { version: 2, saved: [], anchors: [], collections: [], preferences: { width: 360, collapsed: false } };
+  return { version: 2, saved: [], anchors: [], collections: [], preferences: { width: 400, collapsed: false } };
 }
 
 export function parseEntry(value: unknown): SaveInput | undefined {

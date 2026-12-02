@@ -1,4 +1,4 @@
-# ChatGPT Navigator 1.1.0
+# ChatGPT Navigator 1.1.1
 
 ChatGPT Navigator gives long ChatGPT conversations a searchable index of your messages. Jump back to a prompt, star it for later, or use Smart Anchors to bookmark a specific place in a response. It runs locally in Chrome and activates when you click its toolbar icon.
 
@@ -11,7 +11,7 @@ ChatGPT Navigator gives long ChatGPT conversations a searchable index of your me
 
 The production folder is ready to load. Installation from that folder requires Chrome 106 or newer. Building from source requires Node.js 22 or newer.
 
-**Upgrading from 1.0.0** — Keep the installed extension and the same **dist** folder. Build 1.1.0 there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Your favorites, collections, and display preferences carry over. The extension converts the saved record to schema 2 on the first write.
+**Upgrading** — Keep the installed extension and the same **dist** folder. Build 1.1.1 there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.1 keeps that schema.
 
 ## Use the navigator
 
@@ -19,7 +19,8 @@ The production folder is ready to load. Installation from that folder requires C
 - **Search messages** filters as you type. Results show the matched text and the total indexed count. Search works with accents and Arabic diacritics. Select the clear icon or press **Escape** in the search field to reset it.
 - **Favorites** shows saved prompts from this conversation and earlier conversations. **Current conversation only** narrows the view.
 - **Collections** groups saved prompts and Smart Anchors. Use an item's folder button to add it to multiple collections. Deleting a collection keeps anchors, starred favorites, and memberships in other collections.
-- The toolbar has **Refresh message index** and **Scroll to top of conversation**. Drag the sidebar's left edge to resize it. You can also focus that edge with **Tab** and resize with the arrow keys, **Home**, or **End**.
+- The toolbar has **Refresh message index** and **Scroll to top of conversation**. Drag Navigator's right edge to resize the left-side panel. You can also focus the edge with **Tab** and use the arrow keys, **Home**, or **End**. The default width is 400 px. Available viewport space can constrain the 300–550 px preference.
+- On a wide viewport Navigator docks beside the native navigation rail and reserves space for the conversation and composer. At narrow widths it uses a smaller overlay above the composer. Collapse or close Navigator to release its reserved space.
 - Collapse the sidebar to keep its launcher on screen, or close it to stop observation. Click the extension icon again to reopen it. The shield button opens **Local data**, including the confirmed action to delete your saved data.
 
 Chrome stores favorites, anchors, collections, and display preferences in the current profile. Extension local storage is unencrypted by default. Saving a prompt stores a preview of up to 180 UTF-16 code units, its locator, conversation reference, and creation time.
@@ -39,7 +40,18 @@ The jump checks the current conversation and the containing message or turn, the
 
 The index covers supported user messages that ChatGPT has rendered. Scroll through a long conversation to load older messages, then use **Refresh message index** if needed. Numbering reflects the messages currently discovered on the selected branch. A prompt with an ambiguous text-only locator can still be opened from the current index. Saving becomes available when the navigator can identify it reliably.
 
+If ChatGPT only exposes its opening skeleton, Navigator displays a loading notice. Wait for the messages to appear. If the count is still zero, follow the structural diagnostic below.
+
 Opening a saved message or an anchor from another conversation navigates the current tab to the saved ChatGPT URL. **Click the extension icon again after the page loads** to finish the jump. A refresh also requires a click to activate the new document. Anchor resolution retries for up to about five seconds for delayed content.
+
+## Live acceptance and structural diagnosis
+
+1. Reload Navigator in **chrome://extensions**, refresh a long authenticated ChatGPT conversation, and activate it again. Wait until the conversation is visible. Check that the prompts are in order, and test search and a jump to an older one.
+2. With the native composer empty, create and rename a temporary collection. Type in both search fields and in a new anchor's name and description. Test English, French and Arabic text, arrows, Backspace, selection, paste, Tab, Enter, and Escape. The composer should stay unchanged.
+3. Use **Select anchor** on a heading, paragraph, code block, table, or diagram. Verify the outline identifies the exact element before saving. Open the saved anchor, then test a jump from another conversation and reactivate on the destination page. For an embedded frame, choose an identifiable outer container with **Next target**.
+4. Open and close ChatGPT's native navigation, resize Navigator, narrow the browser, and collapse or close Navigator. Check that the composer stays available and Navigator releases its reserved space when collapsed or closed.
+
+If the symptoms remain, open the affected tab's **DevTools → Sources → Snippets** after the messages are visible. Create a snippet from the local **scripts/dom-diagnostic.js** file, run it, and copy only its returned object. For a focus check, start it after focusing the affected field if the console preserves page focus. The report consists of structural counts, marker and visibility flags, identifier presence, and a focus category. It excludes message content, raw IDs, URLs, credentials, and page HTML. The raw snapshot should stay local.
 
 ## Develop and verify
 

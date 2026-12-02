@@ -2,4 +2,5 @@ node_modules/
 .build/
 dist/
 *.zip
+/tests/fixtures/real-chatgpt-dom.html
 

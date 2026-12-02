@@ -75,6 +75,6 @@ export function collectionName(value: unknown): string | undefined {
 }
 
 export function validWidth(value: unknown): value is number {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 280 && value <= 450;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 280 && value <= 550;
 }
 

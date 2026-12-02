@@ -6,6 +6,7 @@ import {
 } from '../security/anchors';
 import { emptyState, type Collection, type Mutation, type SavedMessage, type SaveInput, type State } from '../storage/model';
 import { button, icon, node, type Icon } from './elements';
+import { DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, SidebarLayout } from './sidebar-layout';
 
 declare const __SIDEBAR_CSS__: string;
 
@@ -36,7 +37,10 @@ interface Actions {
 
 export class Sidebar {
   readonly host = node('div');
-  private readonly root = this.host.attachShadow({ mode: 'closed' });
+  private readonly root: ShadowRoot;
+  private readonly frame = node('iframe');
+  private readonly pointerGrip = node('div', 'pointer-grip');
+  private readonly layout: SidebarLayout;
   private readonly shell = node('div', 'shell');
   private readonly panel = node('section', 'panel');
   private readonly list = node('div', 'list');
@@ -68,11 +72,43 @@ export class Sidebar {
   private liveByKey = new Map<string, IndexedMessage>();
   private active: string | undefined;
   private notice = '';
-  private width = 360;
+  private context = '';
+  private width = DEFAULT_WIDTH;
   private collapsed = false;
 
   constructor(private readonly actions: Actions, signal: AbortSignal) {
-    const sheet = new CSSStyleSheet();
+    this.host.dataset.chatgptNavigator = '';
+    const surface = this.host.attachShadow({ mode: 'closed' });
+    const outer = new CSSStyleSheet();
+    outer.replaceSync(
+      ':host { all:initial!important; display:block!important; position:fixed!important; inset:0!important; z-index:35!important; pointer-events:none!important; }' +
+      'iframe { position:absolute; border:0; pointer-events:auto; color-scheme:normal; }' +
+      '.pointer-grip { position:absolute; width:11px; pointer-events:auto; cursor:ew-resize; touch-action:none; border-radius:8px; }' +
+      '.pointer-grip:hover { background:rgb(103 154 255 / 13%); }' +
+      '.anchor-outline { position:fixed; pointer-events:none; outline:2px solid #679aff; outline-offset:2px; ' +
+      'border-radius:4px; background:rgb(103 154 255 / 9%); }' +
+      '.range-outline { background:rgb(103 154 255 / 25%); outline-offset:0; }',
+    );
+    surface.adoptedStyleSheets = [outer];
+    this.frame.title = 'ChatGPT Navigator';
+    // The local initial blank document separates native keyboard dispatch from
+    // the page. It loads no URL and permits no scripts within the frame.
+    this.frame.setAttribute('sandbox', 'allow-same-origin allow-forms');
+    this.pointerGrip.hidden = true;
+    this.pointerGrip.setAttribute('aria-hidden', 'true');
+    surface.append(this.outline, this.rangeOutline, this.frame, this.pointerGrip);
+    document.body.append(this.host);
+    const frameDocument = this.frame.contentDocument;
+    const frameWindow = frameDocument?.defaultView as (Window & typeof globalThis) | undefined | null;
+    if (!frameDocument?.body || !frameWindow) {
+      this.host.remove();
+      throw new Error('Navigator keyboard surface was unavailable');
+    }
+    const mount = frameDocument.createElement('div');
+    frameDocument.title = 'ChatGPT Navigator';
+    this.root = mount.attachShadow({ mode: 'closed' });
+    frameDocument.body.append(mount);
+    const sheet = new frameWindow.CSSStyleSheet();
     sheet.replaceSync(__SIDEBAR_CSS__);
     this.root.adoptedStyleSheets = [sheet];
     this.panel.setAttribute('aria-label', 'ChatGPT Navigator');
@@ -152,14 +188,14 @@ export class Sidebar {
     this.resize.setAttribute('role', 'separator');
     this.resize.setAttribute('aria-label', 'Resize navigator');
     this.resize.setAttribute('aria-orientation', 'vertical');
-    this.resize.setAttribute('aria-valuemin', '280');
-    this.resize.setAttribute('aria-valuemax', '450');
-    this.resize.addEventListener('pointerdown', (event) => this.startResize(event));
+    this.resize.setAttribute('aria-valuemin', String(MIN_WIDTH));
+    this.resize.setAttribute('aria-valuemax', String(MAX_WIDTH));
+    this.pointerGrip.addEventListener('pointerdown', (event) => this.startResize(event));
     this.resize.addEventListener('keydown', (event) => {
       if (!event.isTrusted || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
       event.preventDefault();
-      const width = event.key === 'Home' ? 280 : event.key === 'End' ? 450 :
-        this.width + (event.key === 'ArrowLeft' ? 12 : -12);
+      const width = event.key === 'Home' ? MIN_WIDTH : event.key === 'End' ? MAX_WIDTH :
+        this.width + (event.key === 'ArrowRight' ? 12 : -12);
       this.setWidth(width);
       void actions.write({ action: 'preferences', width: this.width });
     });
@@ -171,18 +207,30 @@ export class Sidebar {
       guide.hidden = true;
       guide.setAttribute('aria-hidden', 'true');
     }
-    this.shell.append(this.outline, this.rangeOutline, this.panel, this.launcher, this.dialog);
+    this.shell.append(this.panel, this.launcher, this.dialog);
     this.root.append(this.shell);
     for (const type of ['click', 'pointerdown', 'keydown']) {
       this.shell.addEventListener(type, (event) => event.stopPropagation());
     }
+    this.root.addEventListener('keydown', (event) => {
+      if (event.isTrusted && (event as KeyboardEvent).key === 'Escape' && this.anchorMode) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.actions.stopAnchors();
+      }
+    }, { capture: true });
+    this.dialog.addEventListener('close', () => this.drawAnchorOutline());
+    this.layout = new SidebarLayout(this.frame, this.pointerGrip, signal);
     signal.addEventListener('abort', () => {
       if (this.dialog.open) this.dialog.close();
       this.host.remove();
     }, { once: true });
     this.setWidth(this.width);
     this.render();
-    document.body.append(this.host);
+  }
+
+  refreshLayout(): void {
+    this.layout.update(this.width, this.collapsed);
   }
 
   updateState(state: State): void {
@@ -216,6 +264,11 @@ export class Sidebar {
 
   setStatus(message: string): void {
     this.notice = message;
+    this.renderStatus();
+  }
+
+  setContext(message: string): void {
+    this.context = message;
     this.renderStatus();
   }
 
@@ -273,28 +326,30 @@ export class Sidebar {
   }
 
   private setWidth(width: number): void {
-    this.width = Math.max(280, Math.min(450, Math.round(width)));
-    this.shell.style.setProperty('--width', this.width + 'px');
+    this.width = Math.max(MIN_WIDTH, Math.min(MAX_WIDTH, Math.round(width)));
     this.resize.setAttribute('aria-valuenow', String(this.width));
+    this.refreshLayout();
   }
 
   private startResize(event: PointerEvent): void {
     if (!event.isTrusted || event.button !== 0) return;
     event.preventDefault();
+    event.stopPropagation();
     this.resize.focus({ preventScroll: true });
     const start = event.clientX;
-    const initial = this.width;
-    this.resize.setPointerCapture(event.pointerId);
-    const move = (next: PointerEvent) => this.setWidth(initial + start - next.clientX);
+    const initial = this.frame.clientWidth;
+    this.pointerGrip.setPointerCapture(event.pointerId);
+    const move = (next: PointerEvent) => this.setWidth(initial + next.clientX - start);
     const stop = () => {
-      this.resize.removeEventListener('pointermove', move);
+      this.pointerGrip.removeEventListener('pointermove', move);
       void this.actions.write({ action: 'preferences', width: this.width });
     };
-    this.resize.addEventListener('pointermove', move);
-    this.resize.addEventListener('lostpointercapture', stop, { once: true });
+    this.pointerGrip.addEventListener('pointermove', move);
+    this.pointerGrip.addEventListener('lostpointercapture', stop, { once: true });
   }
 
   private render(): void {
+    this.refreshLayout();
     this.panel.hidden = this.collapsed;
     this.launcher.hidden = !this.collapsed;
     this.launcher.setAttribute('aria-expanded', String(!this.collapsed));
@@ -335,7 +390,7 @@ export class Sidebar {
   }
 
   private renderStatus(): void {
-    this.status.textContent = this.notice || (this.page
+    this.status.textContent = this.notice || this.context || (this.page
       ? 'Only rendered messages are indexed. Scroll the chat to reveal older messages.'
       : 'Open a ChatGPT conversation to index messages.');
   }
@@ -656,8 +711,9 @@ export class Sidebar {
     if (!this.dialog.open) this.dialog.showModal();
   }
 
-  createAnchor(url: string, locator: AnchorLocator): void {
+  createAnchor(url: string, locator: AnchorLocator, rect: DOMRect): void {
     this.anchorEditor(locator, { url });
+    this.drawAnchorOutline(rect);
   }
 
   private editAnchor(anchor: SavedAnchor): void {
@@ -705,6 +761,7 @@ export class Sidebar {
     error.hidden = true;
     const submit = node('button', 'button primary', existing ? 'Save changes' : 'Save anchor');
     submit.type = 'submit';
+    this.submitOnEnter(name, form, submit);
     form.append(error, this.section(button('Cancel', () => this.dialog.close()), submit));
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -748,6 +805,7 @@ export class Sidebar {
     label.append(input);
     const submit = node('button', 'button primary', collection ? 'Save name' : 'Create collection');
     submit.type = 'submit';
+    this.submitOnEnter(input, form, submit);
     form.append(label, submit);
     form.addEventListener('submit', (event) => {
       event.preventDefault();
@@ -775,6 +833,14 @@ export class Sidebar {
     const description = node('p', '', 'Delete "' + collection.name + '" and remove its memberships? Favorites and anchors are kept.');
     description.dir = 'auto';
     this.confirm('Delete collection', description, 'Delete collection', { action: 'delete', id: collection.id });
+  }
+
+  private submitOnEnter(input: HTMLInputElement, form: HTMLFormElement, submit: HTMLButtonElement): void {
+    input.addEventListener('keydown', (event) => {
+      if (!event.isTrusted || event.key !== 'Enter' || event.isComposing || submit.disabled) return;
+      event.preventDefault();
+      form.requestSubmit(submit);
+    });
   }
 
   private membership(key: string, input?: SaveInput, anchor = false): void {

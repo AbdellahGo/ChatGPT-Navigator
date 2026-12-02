@@ -1,4 +1,4 @@
-# Security and privacy review for 1.1.0
+# Security and privacy review for 1.1.1
 
 ## Activation and permissions
 
@@ -38,6 +38,10 @@ The packaged runtime has no network client or remote runtime assets. It uses bun
 
 The worker accepts internal messages only when the extension identity, top frame, active document lifecycle, ChatGPT origin and route, and session grant match. Mutation payloads are normalized, typed, and checked for expected lengths and IDs. The manifest exposes neither external messaging nor web-accessible resources. The host page has no page-to-extension message bridge. Saved content, search marks, and names are built from text nodes and fixed DOM elements. The closed Shadow DOM limits access to sidebar internals. Privileged UI controls act on trusted browser events.
 
+Navigator's editors use the initial blank document of an iframe with no URL or packaged resource. The closed outer shadow root contains the frame and outlines. A second closed shadow root contains the controls. The sandbox allows same-origin DOM construction from the already activated isolated world and native form events. Scripts in the frame are disabled. Navigator cancels form submission and validates operations through its existing worker. Ordinary host window and document keyboard handlers are outside the frame's event path. This separation addresses event dispatch. ChatGPT still controls the containing page and can alter its layout.
+
+The DOM snapshot is git-ignored and outside the build inputs. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
+
 ## Audit results
 
 - Reviewed application source, packaged scripts, manifest, and production assets. Runtime has zero dependencies. The pinned development dependency is the TypeScript compiler, which is outside the production package.
@@ -46,6 +50,8 @@ The worker accepts internal messages only when the extension identity, top frame
 - Verified safe text rendering with synthetic script and image payloads in anchor metadata, URL rejection, malformed locator rejection, sender checks, and confirmed data reset.
 - Verified that saved anchor records contain no raw synthetic response text, code, figure labels, frame content, or HTML snapshots. The fixture confirms assistant text stays outside the ordinary index. Chrome's test interception saw only expected fixture traffic and favicon attempts.
 - Verified V1 record migration in Chrome, nested scope rejection, selection cleanup, bounded retries, duplicate rejection, precise scrolling and range highlighting, cross-conversation reactivation, and persistence across Chrome restart.
+- The 1.1.1 keyboard regression reproduces focus theft in a top-document closed shadow root under a synthetic window capture listener. The updated editors use a separate event path. Live ChatGPT's actual keyboard listener ordering was not captured.
+- The left dock reserves conversation space using one reversible main-element padding adjustment. Collapse and close restore its previous value when it still belongs to Navigator. No site storage or native navigation state is changed.
 
 ## Known limitations and remaining risks
 
@@ -58,7 +64,7 @@ The worker accepts internal messages only when the extension identity, top frame
 
 ## Tests performed and outstanding verification
 
-Strict TypeScript and the production build passed. All 15 unit and artifact tests and 15 browser scenarios passed on Chrome 158.0.8127.88 using offline synthetic pages and disposable profiles. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
+Strict TypeScript and the production build passed. All 15 unit and artifact tests and all 19 browser scenarios passed on Chrome 158.0.8127.88 using offline synthetic pages and disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
 
 Live authenticated ChatGPT, older Chrome versions, screen-reader behavior, and independent security testing were outside the performed checks. Builds used the installed TypeScript 5.9.3 compiler.
 
