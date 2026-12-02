@@ -1,5 +1,6 @@
 import { CHANNEL, type Request } from '../security/protocol';
-import { isMessageKey, record } from '../security/validation';
+import { record } from '../security/validation';
+import { isSavedKey } from '../security/anchors';
 import { parseState, type Mutation, type State } from '../storage/model';
 
 async function request(payload: Request): Promise<unknown> {
@@ -9,7 +10,7 @@ async function request(payload: Request): Promise<unknown> {
 }
 
 function state(value: unknown): State {
-  if (!record(value) || value.version !== 1) throw new Error('Invalid storage response');
+  if (!record(value) || value.version !== 2) throw new Error('Invalid storage response');
   return parseState(value);
 }
 
@@ -23,7 +24,7 @@ export async function changeSaved(mutation: Mutation): Promise<State> {
 
 export async function pendingMessage(): Promise<string | undefined> {
   const value = await request({ action: 'pending' });
-  return value === 'unavailable' || isMessageKey(value) ? value : undefined;
+  return value === 'unavailable' || isSavedKey(value) ? value : undefined;
 }
 
 export async function openConversation(key: string): Promise<void> {

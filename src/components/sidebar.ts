@@ -1,12 +1,20 @@
 import { appendHighlighted, findMatches, searchKey } from '../content/search';
 import { TEXTLESS, type IndexedMessage } from '../content/message-index';
 import { COLLECTION_NAME_LIMIT, collectionName, preview, type Conversation } from '../security/validation';
+import {
+  ANCHOR_DESCRIPTION_LIMIT, ANCHOR_NAME_LIMIT, anchorDetails, type AnchorLocator, type AnchorType, type SavedAnchor,
+} from '../security/anchors';
 import { emptyState, type Collection, type Mutation, type SavedMessage, type SaveInput, type State } from '../storage/model';
-import { button, icon, node } from './elements';
+import { button, icon, node, type Icon } from './elements';
 
 declare const __SIDEBAR_CSS__: string;
 
-type Tab = 'all' | 'favorites' | 'collections';
+type Tab = 'all' | 'favorites' | 'anchors' | 'collections';
+const ANCHOR_LABELS: Record<AnchorType, [string, Icon]> = {
+  heading: ['Heading', 'text'], paragraph: ['Paragraph', 'text'], code: ['Code block', 'code'], table: ['Table', 'table'],
+  diagram: ['Diagram', 'diagram'], chart: ['Chart', 'chart'], image: ['Image', 'image'], writing: ['Writing block', 'edit'],
+  list: ['List', 'list'], block: ['Content block', 'text'], embed: ['Embedded content', 'external'],
+};
 interface Row {
   key: string;
   live?: IndexedMessage;
@@ -17,8 +25,13 @@ interface Actions {
   refresh: () => void;
   top: () => void;
   jump: (message: IndexedMessage) => void;
-  open: (message: SavedMessage) => void;
+  open: (item: SavedMessage | SavedAnchor) => void;
   write: (mutation: Mutation) => Promise<boolean>;
+  startAnchors: () => void;
+  stopAnchors: () => void;
+  stepAnchor: (direction: number) => void;
+  useAnchorTarget: () => void;
+  useAnchorText: () => void;
 }
 
 export class Sidebar {
@@ -35,6 +48,8 @@ export class Sidebar {
   private readonly launcher: HTMLButtonElement;
   private readonly resize = node('div', 'resize');
   private readonly dialog = node('dialog', 'dialog');
+  private readonly outline = node('div', 'anchor-outline');
+  private readonly rangeOutline = node('div', 'anchor-outline range-outline');
   private readonly tabs = new Map<Tab, HTMLButtonElement>();
   private readonly rowElements = new Map<string, HTMLElement>();
   private readonly expanded = new Set<string>();
@@ -42,6 +57,10 @@ export class Sidebar {
   private tab: Tab = 'all';
   private activeCollection: string | undefined;
   private currentOnly = false;
+  private anchorsHereOnly = false;
+  private anchorMode = false;
+  private anchorQuery = '';
+  private messageQuery = '';
   private state = emptyState();
   private chat: Conversation | undefined;
   private page = true;
@@ -93,9 +112,21 @@ export class Sidebar {
 
     const tabs = node('nav', 'tabs');
     tabs.setAttribute('aria-label', 'Navigator views');
-    const tabLabels: [Tab, string][] = [['all', 'All messages'], ['favorites', 'Favorites'], ['collections', 'Collections']];
+    const tabLabels: [Tab, string][] = [
+      ['all', 'All messages'], ['favorites', 'Favorites'], ['anchors', 'Anchors'], ['collections', 'Collections'],
+    ];
     for (const [tab, title] of tabLabels) {
       const control = button(title, () => {
+        if (this.tab !== tab) {
+          if (this.tab === 'anchors') {
+            this.actions.stopAnchors();
+            this.anchorQuery = this.search.value;
+            this.search.value = this.messageQuery;
+          } else if (tab === 'anchors') {
+            this.messageQuery = this.search.value;
+            this.search.value = this.anchorQuery;
+          }
+        }
         this.tab = tab;
         this.activeCollection = undefined;
         this.list.scrollTop = 0;
@@ -136,7 +167,11 @@ export class Sidebar {
       { icon: 'brand', iconOnly: true, className: 'launcher' });
     this.launcher.setAttribute('aria-controls', this.panel.id);
     this.panel.append(this.resize, header, this.searchBox, tabs, toolbar, this.list, footer);
-    this.shell.append(this.panel, this.launcher, this.dialog);
+    for (const guide of [this.outline, this.rangeOutline]) {
+      guide.hidden = true;
+      guide.setAttribute('aria-hidden', 'true');
+    }
+    this.shell.append(this.outline, this.rangeOutline, this.panel, this.launcher, this.dialog);
     this.root.append(this.shell);
     for (const type of ['click', 'pointerdown', 'keydown']) {
       this.shell.addEventListener(type, (event) => event.stopPropagation());
@@ -152,6 +187,7 @@ export class Sidebar {
 
   updateState(state: State): void {
     this.state = state;
+    if (state.preferences.collapsed) this.actions.stopAnchors();
     this.setWidth(state.preferences.width);
     this.collapsed = state.preferences.collapsed;
     this.render();
@@ -162,6 +198,8 @@ export class Sidebar {
       this.expanded.clear();
       this.active = undefined;
       this.search.value = '';
+      this.anchorQuery = '';
+      this.messageQuery = '';
       this.list.scrollTop = 0;
       if (this.dialog.open) this.dialog.close();
     }
@@ -179,6 +217,29 @@ export class Sidebar {
   setStatus(message: string): void {
     this.notice = message;
     this.renderStatus();
+  }
+
+  setAnchorMode(active: boolean): void {
+    if (this.anchorMode === active) return;
+    this.anchorMode = active;
+    this.render();
+    const focus = active ? 'next-anchor' : 'select-anchor';
+    this.list.querySelector<HTMLElement>('[data-focus="' + focus + '"]')?.focus({ preventScroll: true });
+  }
+
+  drawAnchorOutline(rect?: DOMRect, range = false): void {
+    const guide = range ? this.rangeOutline : this.outline;
+    const left = rect ? Math.max(0, rect.left) : 0;
+    const top = rect ? Math.max(0, rect.top) : 0;
+    const width = rect ? Math.min(window.innerWidth, rect.right) - left : 0;
+    const height = rect ? Math.min(window.innerHeight, rect.bottom) - top : 0;
+    guide.hidden = width <= 0 || height <= 0;
+    if (!guide.hidden) {
+      guide.style.left = left + 'px';
+      guide.style.top = top + 'px';
+      guide.style.width = width + 'px';
+      guide.style.height = height + 'px';
+    }
   }
 
   setActive(key: string | undefined): void {
@@ -203,6 +264,7 @@ export class Sidebar {
   }
 
   private setCollapsed(value: boolean): void {
+    if (value) this.actions.stopAnchors();
     this.collapsed = value;
     this.render();
     if (value) this.launcher.focus();
@@ -241,6 +303,9 @@ export class Sidebar {
     for (const [tab, element] of this.tabs) element.setAttribute('aria-pressed', String(tab === this.tab));
     const collection = this.state.collections.find((item) => item.id === this.activeCollection);
     this.searchBox.hidden = this.tab === 'collections' && !collection;
+    const searchLabel = this.tab === 'anchors' ? 'Search anchors' : collection ? 'Search collection' : 'Search messages';
+    this.search.placeholder = searchLabel;
+    this.search.setAttribute('aria-label', searchLabel);
     const focus = (this.root.activeElement as HTMLElement | null)?.dataset.focus;
     const scroll = this.list.scrollTop;
     this.list.replaceChildren();
@@ -253,6 +318,8 @@ export class Sidebar {
         : 'Go to a ChatGPT conversation to index messages.');
     } else if (this.tab === 'favorites') {
       this.renderFavorites(needle);
+    } else if (this.tab === 'anchors') {
+      this.renderAnchors(needle);
     } else if (collection) {
       this.renderCollection(collection, savedByKey, needle);
     } else {
@@ -299,6 +366,90 @@ export class Sidebar {
     }
   }
 
+  private renderAnchors(needle: string): void {
+    const current = button('Current conversation only', () => {
+      this.anchorsHereOnly = !this.anchorsHereOnly;
+      this.render();
+    }, { className: 'filter', focus: 'anchors-here-only' });
+    current.setAttribute('aria-pressed', String(this.anchorsHereOnly));
+    const select = this.anchorMode
+      ? button('Cancel selection', this.actions.stopAnchors, { icon: 'close', focus: 'cancel-anchor' })
+      : button('Select anchor', this.actions.startAnchors, { icon: 'target', className: 'button primary', focus: 'select-anchor' });
+    this.list.append(this.section(select, current));
+    if (this.anchorMode) {
+      const guide = node('div', 'anchor-guide');
+      guide.append(node('p', '', 'Click a highlighted element or choose a target with the controls below. Press Escape to cancel.'));
+      const useText = button('Use selected text', this.actions.useAnchorText);
+      useText.addEventListener('pointerdown', (event) => {
+        if (event.isTrusted && event.pointerType === 'mouse') event.preventDefault();
+      });
+      guide.append(this.section(
+        button('Previous target', () => this.actions.stepAnchor(-1), { icon: 'back', iconOnly: true, focus: 'previous-anchor' }),
+        button('Next target', () => this.actions.stepAnchor(1), { icon: 'down', iconOnly: true, focus: 'next-anchor' }),
+        button('Use highlighted target', this.actions.useAnchorTarget), useText,
+      ));
+      this.list.append(guide);
+    }
+    const items = [...this.state.anchors].sort((a, b) => b.createdAt - a.createdAt);
+    const here = items.filter((item) => item.url === this.chat?.url);
+    const elsewhere = this.anchorsHereOnly ? [] : items.filter((item) => item.url !== this.chat?.url);
+    const currentMatches = here.filter((item) => this.matchesAnchor(item, needle));
+    const otherMatches = elsewhere.filter((item) => this.matchesAnchor(item, needle));
+    this.count.textContent = this.label(currentMatches.length + otherMatches.length, needle, 'anchor') +
+      (needle ? ' · ' + (here.length + elsewhere.length) + ' total' : '');
+    for (const [title, matches] of [['This conversation', currentMatches], ['Other conversations', otherMatches]] as const) {
+      if (!matches.length) continue;
+      const list = node('ol', 'messages');
+      for (const item of matches) list.append(this.renderAnchor(item, needle));
+      this.list.append(node('h3', 'section-label', title), list);
+    }
+    if (!currentMatches.length && !otherMatches.length && !this.anchorMode) {
+      this.empty(needle ? 'No matching anchors' : 'No anchors here',
+        needle ? 'Try another name or description.' : 'Select a heading, figure, or another element to save its location.');
+    }
+  }
+
+  private matchesAnchor(anchor: SavedAnchor, needle: string): boolean {
+    return !needle || searchKey(anchor.name).includes(needle) || searchKey(anchor.description).includes(needle);
+  }
+
+  private renderAnchor(anchor: SavedAnchor, needle: string): HTMLLIElement {
+    const [label, symbol] = ANCHOR_LABELS[anchor.locator.type];
+    const row = node('li', 'row anchor-row');
+    const jump = button('', () => this.actions.open(anchor), { className: 'jump', focus: anchor.key + '-jump' });
+    const name = node('strong', 'excerpt');
+    const body = node('span', 'row-body');
+    name.dir = 'auto';
+    appendHighlighted(name, anchor.name, needle);
+    body.append(name);
+    if (anchor.description) {
+      const description = node('span', 'excerpt anchor-description');
+      description.dir = 'auto';
+      appendHighlighted(description, anchor.description, needle);
+      body.append(description);
+    }
+    body.append(node('span', 'row-meta', label + (anchor.locator.range ? ' · Text range' : '') +
+      (anchor.url !== this.chat?.url ? ' · Open conversation' : '')));
+    jump.append(icon(symbol), body);
+    const actions = node('div', 'row-actions');
+    actions.append(
+      button('Edit anchor ' + anchor.name, () => this.editAnchor(anchor), { icon: 'edit', iconOnly: true, focus: anchor.key + '-edit' }),
+      button('Organize anchor ' + anchor.name, () => this.membership(anchor.key, undefined, true),
+        { icon: 'folder', iconOnly: true, focus: anchor.key + '-folder' }),
+      button('Delete anchor ' + anchor.name, () => this.confirm('Delete anchor',
+        node('p', '', 'Delete the saved anchor “' + anchor.name + '”?'), 'Delete anchor',
+        { action: 'delete-anchor', key: anchor.key }), { icon: 'trash', iconOnly: true, focus: anchor.key + '-delete' }),
+    );
+    if (this.tab === 'collections' && this.activeCollection) {
+      const id = this.activeCollection;
+      actions.append(button('Remove anchor from this collection', () => {
+        void this.actions.write({ action: 'membership', key: anchor.key, id, value: false });
+      }, { icon: 'close', iconOnly: true, focus: anchor.key + '-remove' }));
+    }
+    row.append(jump, actions);
+    return row;
+  }
+
   private renderCollections(): void {
     this.count.textContent = this.label(this.state.collections.length, '', 'collection');
     this.list.append(this.section(button('New collection', () => this.editCollection(), { icon: 'plus', focus: 'create' })));
@@ -339,6 +490,23 @@ export class Sidebar {
       button('Delete collection', () => this.deleteCollection(collection), { icon: 'trash', iconOnly: true }),
     );
     this.list.append(heading);
+    const anchors = new Map(this.state.anchors.map((item) => [item.key, item]));
+    if (collection.keys.some((key) => anchors.has(key))) {
+      const entries = node('ol', 'messages');
+      for (const key of collection.keys) {
+        const anchor = anchors.get(key);
+        const message = saved.get(key);
+        if (anchor && this.matchesAnchor(anchor, needle)) entries.append(this.renderAnchor(anchor, needle));
+        if (message) {
+          const [match] = this.filtered([this.savedRow(message)], needle);
+          if (match) entries.append(this.renderRow(match, needle));
+        }
+      }
+      this.count.textContent = this.label(entries.childElementCount, needle, 'item');
+      if (entries.childElementCount) this.list.append(entries);
+      else this.empty('No matching items', 'Try another search.');
+      return;
+    }
     const rows = collection.keys.flatMap((key) => {
       const item = saved.get(key);
       return item ? [this.savedRow(item)] : [];
@@ -428,7 +596,7 @@ export class Sidebar {
       void this.actions.write({ action: 'favorite', key, value: !saved?.favorite, ...(input && { entry: input }) });
     }, { icon: 'star', iconOnly: true, focus: key + '-star' });
     star.setAttribute('aria-pressed', String(!!saved?.favorite));
-    const folder = button('Organize in collections', () => this.membership(item),
+    const folder = button('Organize in collections', () => this.membership(item.key, input),
       { icon: 'folder', iconOnly: true, focus: key + '-folder' });
     const canSave = !!input || !!saved;
     for (const control of [star, folder]) {
@@ -436,6 +604,11 @@ export class Sidebar {
       if (!canSave) control.title = this.chat ? 'This message has no reliable saved locator' : 'Wait for ChatGPT to assign a conversation URL';
     }
     controls.append(star, folder);
+    if (this.tab === 'collections') {
+      const type = node('span', 'row-meta', 'Message');
+      type.prepend(icon('text'));
+      body.append(type);
+    }
     if (this.tab === 'collections' && this.activeCollection) {
       const id = this.activeCollection;
       controls.append(button('Remove from this collection', () => {
@@ -467,12 +640,13 @@ export class Sidebar {
 
   private empty(title: string, detail: string): void {
     const empty = node('div', 'empty');
-    empty.append(icon(this.tab === 'collections' ? 'folder' : this.tab === 'favorites' ? 'star' : 'search'),
+    empty.append(icon(this.tab === 'collections' ? 'folder' : this.tab === 'favorites' ? 'star' : this.tab === 'anchors' ? 'anchor' : 'search'),
       node('h3', '', title), node('p', '', detail));
     this.list.append(empty);
   }
 
   private showDialog(title: string, ...content: HTMLElement[]): void {
+    this.actions.stopAnchors();
     const header = node('div', 'dialog-header');
     const heading = node('h3', '', title);
     heading.id = 'navigator-dialog-heading';
@@ -480,6 +654,86 @@ export class Sidebar {
     this.dialog.setAttribute('aria-labelledby', heading.id);
     this.dialog.replaceChildren(header, ...content);
     if (!this.dialog.open) this.dialog.showModal();
+  }
+
+  createAnchor(url: string, locator: AnchorLocator): void {
+    this.anchorEditor(locator, { url });
+  }
+
+  private editAnchor(anchor: SavedAnchor): void {
+    this.anchorEditor(anchor.locator, anchor);
+  }
+
+  private anchorEditor(locator: AnchorLocator, item: { url: string } | SavedAnchor): void {
+    const existing = 'key' in item ? item : undefined;
+    const form = node('form', 'dialog-form');
+    const nameLabel = node('label', '', 'Anchor name');
+    const name = node('input', 'field');
+    name.type = 'text';
+    name.required = true;
+    name.maxLength = ANCHOR_NAME_LIMIT;
+    name.dir = 'auto';
+    name.value = existing?.name ?? '';
+    nameLabel.append(name);
+    const descriptionLabel = node('label', '', 'Description (optional)');
+    const description = node('textarea', 'field');
+    description.rows = 2;
+    description.maxLength = ANCHOR_DESCRIPTION_LIMIT;
+    description.dir = 'auto';
+    description.value = existing?.description ?? '';
+    descriptionLabel.append(description);
+    const label = ANCHOR_LABELS[locator.type][0];
+    form.append(node('p', 'anchor-kind', label + (locator.range ? ' · Text range' : '')), nameLabel, descriptionLabel);
+    const checkboxes = new Map<string, HTMLInputElement>();
+    if (!existing && this.state.collections.length) {
+      const group = node('fieldset', 'anchor-collections');
+      group.append(node('legend', '', 'Collections (optional)'));
+      for (const collection of this.state.collections) {
+        const choice = node('label', 'membership-choice');
+        const checkbox = node('input');
+        checkbox.type = 'checkbox';
+        const text = node('span', '', collection.name);
+        text.dir = 'auto';
+        choice.append(checkbox, text);
+        group.append(choice);
+        checkboxes.set(collection.id, checkbox);
+      }
+      form.append(group);
+    }
+    const error = node('p', 'form-error');
+    error.setAttribute('role', 'alert');
+    error.hidden = true;
+    const submit = node('button', 'button primary', existing ? 'Save changes' : 'Save anchor');
+    submit.type = 'submit';
+    form.append(error, this.section(button('Cancel', () => this.dialog.close()), submit));
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!event.isTrusted || submit.disabled) return;
+      const details = anchorDetails({ name: name.value, description: description.value });
+      if (!details) {
+        error.hidden = false;
+        error.textContent = 'Enter a name and a valid optional description.';
+        name.focus();
+        return;
+      }
+      const collectionIds = [...checkboxes].filter(([, checkbox]) => checkbox.checked).map(([id]) => id);
+      const mutation: Mutation = existing
+        ? { action: 'edit-anchor', key: existing.key, ...details }
+        : { action: 'create-anchor', anchor: { url: item.url, locator, ...details }, collectionIds };
+      submit.disabled = true;
+      error.hidden = true;
+      void this.actions.write(mutation).then((success) => {
+        if (success && this.dialog.contains(form)) this.dialog.close();
+        if (!success) {
+          error.hidden = false;
+          error.textContent = 'The anchor could not be saved. Check the conversation and collection, then try again.';
+        }
+        submit.disabled = false;
+      });
+    });
+    this.showDialog(existing ? 'Edit anchor' : 'New anchor', form);
+    name.focus();
+    if (existing) name.select();
   }
 
   private editCollection(collection?: Collection): void {
@@ -518,30 +772,29 @@ export class Sidebar {
   }
 
   private deleteCollection(collection: Collection): void {
-    const description = node('p', '', 'Delete “' + collection.name + '” and remove its message memberships? Favorites are kept.');
+    const description = node('p', '', 'Delete "' + collection.name + '" and remove its memberships? Favorites and anchors are kept.');
     description.dir = 'auto';
     this.confirm('Delete collection', description, 'Delete collection', { action: 'delete', id: collection.id });
   }
 
-  private membership(item: Row): void {
-    const input = this.input(item.live);
+  private membership(key: string, input?: SaveInput, anchor = false): void {
     const fields = node('div', 'membership');
     if (!this.state.collections.length) {
-      fields.append(node('p', '', 'Create a collection before adding a message.'),
+      fields.append(node('p', '', 'Create a collection before adding ' + (anchor ? 'an anchor.' : 'a message.')),
         button('New collection', () => this.editCollection(), { icon: 'plus' }));
     }
     for (const collection of this.state.collections) {
       const label = node('label', 'membership-choice');
       const checkbox = node('input');
       checkbox.type = 'checkbox';
-      checkbox.checked = collection.keys.includes(item.key);
+      checkbox.checked = collection.keys.includes(key);
       const name = node('span', '', collection.name);
       name.dir = 'auto';
       checkbox.addEventListener('change', (event) => {
         if (!event.isTrusted) return;
         const value = checkbox.checked;
         checkbox.disabled = true;
-        void this.actions.write({ action: 'membership', key: item.key, id: collection.id, value, ...(input && { entry: input }) })
+        void this.actions.write({ action: 'membership', key, id: collection.id, value, ...(input && { entry: input }) })
           .then((success) => {
             if (!success) checkbox.checked = !value;
             checkbox.disabled = false;
@@ -550,14 +803,14 @@ export class Sidebar {
       label.append(checkbox, icon('folder'), name);
       fields.append(label);
     }
-    this.showDialog('Collections for this message', fields);
+    this.showDialog(anchor ? 'Collections for this anchor' : 'Collections for this message', fields);
   }
 
   private settings(): void {
-    const detail = node('p', '', 'Favorites, collections, and display preferences are saved in this Chrome profile. Chrome does not encrypt extension storage by default.');
+    const detail = node('p', '', 'Favorites, anchors, collections, and display preferences are saved in this Chrome profile. Chrome does not encrypt extension storage by default.');
     const reset = button('Delete all saved data', () => {
       this.confirm('Delete all saved data',
-        node('p', '', 'Remove all Navigator favorites, collections, and preferences from this profile? Your ChatGPT conversations will stay intact.'),
+        node('p', '', 'Remove all Navigator favorites, anchors, collections, and preferences from this profile? Your ChatGPT conversations will stay intact.'),
         'Delete all saved data', { action: 'reset' });
     }, { icon: 'trash', className: 'button danger' });
     this.showDialog('Local data', detail, this.section(reset));

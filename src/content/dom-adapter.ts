@@ -1,4 +1,5 @@
 import { isIdentifier } from '../security/validation';
+import { ANCHOR_TEXT_LIMIT, type AnchorOwner, type AnchorType } from '../security/anchors';
 
 const ROLE = '[data-message-author-role]';
 const TURN = '[data-turn]';
@@ -15,6 +16,19 @@ const EDITOR = 'textarea, [contenteditable="true"], [role="textbox"]';
 const AREA = 'main, [role="main"]';
 const THREAD = '#thread, [data-testid="conversation-thread"]';
 const RELEVANT = [USER, AREA, THREAD].join(', ');
+const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
+const TABLES = 'table,[role="table"]';
+const LISTS = 'ul,ol,dl,[role="list"]';
+const WRITING = '.writing-block,[data-testid*="writing-block"],[data-testid*="writing-artifact"]';
+const VISUAL = 'figure,[role="figure"],[role="img"],[data-testid*="diagram"],[data-testid*="chart"],[data-testid*="image-container"],div:has(> svg[role="img"]:only-child),div:has(> svg[aria-label]:only-child)';
+const MEDIA = 'img,picture,canvas,iframe,object,embed';
+const TEXT_BLOCKS = 'p,blockquote,[data-message-content],.user-message-bubble-color .whitespace-pre-wrap,section[aria-label]';
+const ANCHOR_NODES = [HEADINGS, TABLES, LISTS, WRITING, VISUAL, MEDIA, TEXT_BLOCKS, 'pre'].join(',');
+const ANCHOR_CONTROLS = [
+  HIDDEN, 'button,[role="button"],input,textarea,select,form,[contenteditable="true"],[role="textbox"]',
+  'nav,[role="menu"],[role="menuitem"],[role="dialog"],[role="toolbar"],.sr-only', ATTACHMENTS,
+].join(',');
+const TEXT_BOUNDARY = [HEADINGS, 'p,pre,li,dt,dd,td,th,[role="cell"],blockquote'].join(',');
 
 export interface RenderedMessage {
   element: HTMLElement;
@@ -162,5 +176,190 @@ export function topInset(document: Document, scroller: HTMLElement): number {
     }
   }
   return viewportTop < 32 ? 88 : 16;
+}
+
+export interface AnchorScope {
+  root: HTMLElement;
+  owner: AnchorOwner;
+}
+
+export interface AnchorCandidate {
+  element: HTMLElement;
+  scope: AnchorScope;
+  type: AnchorType;
+}
+
+function anchorScope(hit: Element, area: HTMLElement): AnchorScope | undefined {
+  const author = hit.closest<HTMLElement>(ROLE);
+  const hitTurn = hit.closest<HTMLElement>(TURN);
+  const turn = author ? author.closest<HTMLElement>(TURN) : hitTurn;
+  const root = author ?? turn;
+  const role = author ? author.getAttribute('data-message-author-role') : turn?.getAttribute('data-turn');
+  if (!(root instanceof HTMLElement) || !area.contains(root) || (role !== 'assistant' && role !== 'user') ||
+      hitTurn !== turn || root.parentElement?.closest(ROLE) ||
+      (turn && (turn.getAttribute('data-turn') !== role || !area.contains(turn))) ||
+      (!author && turn?.querySelector(ROLE)) || root.closest(ANCHOR_CONTROLS)) return;
+  const messageId = identifier(author, 'data-message-id');
+  const turnId = identifier(turn, 'data-turn-id');
+  if (!messageId && !turnId) return;
+  return { root, owner: { role, ...(messageId && { messageId }), ...(turnId && { turnId }) } };
+}
+
+function renderedScope(root: HTMLElement): boolean {
+  const view = root.ownerDocument.defaultView;
+  for (let box: HTMLElement | null = root; box; box = box.parentElement) {
+    const style = view?.getComputedStyle(box);
+    if (style?.display !== 'contents') return rendered(box);
+    if (style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') return false;
+  }
+  return false;
+}
+
+export function findAnchorScope(
+  area: HTMLElement, owner: AnchorOwner,
+): AnchorScope | 'ambiguous' | undefined {
+  function byId(marker: string, attribute: string, id: string | undefined): AnchorScope[] {
+    if (!isIdentifier(id)) return [];
+    const scopes = new Map<HTMLElement, AnchorScope>();
+    for (const match of area.querySelectorAll<HTMLElement>(marker + '[' + attribute + '="' + CSS.escape(id) + '"]')) {
+      const wrappers = marker === TURN ? match.querySelectorAll<HTMLElement>(ROLE) : [];
+      const nodes = wrappers.length ? wrappers : [match];
+      for (const node of nodes) {
+        const scope = anchorScope(node, area);
+        if (scope?.owner.role === owner.role && renderedScope(scope.root) &&
+            (marker === TURN ? scope.owner.turnId === id : scope.owner.messageId === id)) scopes.set(scope.root, scope);
+      }
+    }
+    return [...scopes.values()];
+  }
+  const exact = byId(ROLE, 'data-message-id', owner.messageId);
+  if (exact.length === 1) return exact[0];
+  if (exact.length > 1) {
+    const sameTurn = owner.turnId && exact.filter((scope) => scope.owner.turnId === owner.turnId);
+    return sameTurn && sameTurn.length === 1 ? sameTurn[0] : 'ambiguous';
+  }
+  // A turn-only fallback can recover markup that temporarily omits the message ID.
+  // A different message ID is evidence of a replacement response or branch.
+  const turns = byId(TURN, 'data-turn-id', owner.turnId);
+  if (turns.length > 1) return 'ambiguous';
+  const turn = turns[0];
+  return turn && (!owner.messageId || !turn.owner.messageId) ? turn : undefined;
+}
+
+function inScope(hit: Element, selector: string, scope: AnchorScope): HTMLElement | undefined {
+  let element = hit.closest(selector);
+  while (element && !(element instanceof HTMLElement)) element = element.parentElement?.closest(selector) ?? null;
+  return element instanceof HTMLElement && scope.root.contains(element) ? element : undefined;
+}
+
+function visualType(element: HTMLElement): AnchorType {
+  const marker = element.getAttribute('data-testid') ?? '';
+  if (marker.includes('chart') || element.matches('canvas') || element.querySelector('canvas')) return 'chart';
+  if (marker.includes('diagram') || element.querySelector('svg[role="img"],svg[aria-label],svg text')) return 'diagram';
+  if (element.matches('iframe,object,embed') || element.querySelector('iframe,object,embed')) return 'embed';
+  if (marker.includes('image') || element.matches('img,picture') || element.querySelector('img,picture')) return 'image';
+  return element.matches(VISUAL) ? 'diagram' : 'block';
+}
+
+export function anchorCandidate(hit: EventTarget | null, area: HTMLElement | null): AnchorCandidate | undefined {
+  if (!area || !(hit instanceof Element) || !area.contains(hit) || hit.closest(ANCHOR_CONTROLS)) return;
+  const scope = anchorScope(hit, area);
+  if (!scope) return;
+  let visual = inScope(hit, VISUAL, scope);
+  let parent = visual?.parentElement;
+  while (parent && scope.root.contains(parent)) {
+    if (parent.matches(VISUAL)) visual = parent;
+    if (parent === scope.root) break;
+    parent = parent.parentElement;
+  }
+  const semantic: [string, AnchorType][] = [
+    ['pre', 'code'], [TABLES, 'table'], [HEADINGS, 'heading'], [LISTS, 'list'],
+    ['p', 'paragraph'], [WRITING, 'writing'], [TEXT_BLOCKS, 'block'],
+  ];
+  const component = visual ?? inScope(hit, MEDIA, scope);
+  if (component && rendered(component)) return { element: component, scope, type: visualType(component) };
+  for (const [selector, type] of semantic) {
+    const element = inScope(hit, selector, scope);
+    if (element && rendered(element)) return { element, scope, type };
+  }
+}
+
+export function anchorCandidates(area: HTMLElement, scope?: AnchorScope, type?: AnchorType): AnchorCandidate[] {
+  const candidates = new Map<HTMLElement, AnchorCandidate>();
+  const root = scope?.root ?? area;
+  for (const node of [root, ...root.querySelectorAll(ANCHOR_NODES)]) {
+    const item = anchorCandidate(node, area);
+    if (!item || (scope && item.scope.root !== scope.root) || (type && item.type !== type)) continue;
+    if (!candidates.has(item.element)) candidates.set(item.element, item);
+  }
+  return [...candidates.values()];
+}
+
+interface TextPart {
+  node: Text;
+  start: number;
+  end: number;
+}
+
+export interface AnchorText {
+  text: string;
+  parts: TextPart[];
+}
+
+export function anchorText(element: HTMLElement): AnchorText | undefined {
+  const document = element.ownerDocument;
+  const view = document.defaultView;
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (node instanceof Text) return NodeFilter.FILTER_ACCEPT;
+      if (!(node instanceof HTMLElement) || node.matches(EXCLUDED + ',' + ANCHOR_CONTROLS)) return NodeFilter.FILTER_REJECT;
+      const style = view?.getComputedStyle(node);
+      if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse' ||
+          style?.opacity === '0' || style?.contentVisibility === 'hidden') return NodeFilter.FILTER_REJECT;
+      return NodeFilter.FILTER_SKIP;
+    },
+  });
+  const parts: TextPart[] = [];
+  let text = '';
+  let prior: Element | null = null;
+  for (let node = walker.nextNode(); node instanceof Text; node = walker.nextNode()) {
+    if (!node.length) continue;
+    const match = node.parentElement?.closest(TEXT_BOUNDARY);
+    const boundary = match && element.contains(match) ? match : null;
+    if (parts.length && boundary !== prior) text += '\n';
+    const start = text.length;
+    if (start + node.length > ANCHOR_TEXT_LIMIT || parts.length >= 8192) return;
+    text += node.data;
+    parts.push({ node, start, end: text.length });
+    prior = boundary;
+  }
+  return { text, parts };
+}
+
+export function anchorVisualEvidence(item: AnchorCandidate): string {
+  const { element, scope } = item;
+  const labels = new Set<string>();
+  const add = (value: string | null | undefined) => {
+    const label = value?.slice(0, 240).trim();
+    if (label) labels.add(label);
+  };
+  for (const attribute of ['aria-label', 'title', 'alt']) add(element.getAttribute(attribute));
+  const labelNodes = 'figcaption,img[alt],canvas[aria-label],iframe[title],svg[aria-label],svg title,svg text';
+  for (const child of element.querySelectorAll(labelNodes)) {
+    if (labels.size >= 8) break;
+    if (child.closest(ANCHOR_CONTROLS)) continue;
+    if (child.matches('figcaption') && child instanceof HTMLElement && rendered(child)) add(anchorText(child)?.text);
+    if (child.matches('svg title,svg text')) add(child.firstChild?.nodeValue);
+    for (const attribute of ['aria-label', 'title', 'alt']) add(child.getAttribute(attribute));
+  }
+  if (labels.size) return [...labels].join('\n');
+  // An opaque, unnamed component can still be located under an identifiable heading in the same response.
+  let heading: HTMLElement | undefined;
+  for (const candidate of scope.root.querySelectorAll<HTMLElement>(HEADINGS)) {
+    if (!(candidate.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
+    if (!candidate.contains(element) && !element.contains(candidate) && rendered(candidate)) heading = candidate;
+  }
+  const section = heading && anchorText(heading)?.text.trim().slice(0, 240);
+  return section ? JSON.stringify(['section', section, item.type]) : '';
 }
 

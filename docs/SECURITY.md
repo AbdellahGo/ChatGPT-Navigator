@@ -1,4 +1,4 @@
-# Security and privacy review
+# Security and privacy review for 1.1.0
 
 ## Activation and permissions
 
@@ -12,10 +12,11 @@ The worker validates the tab URL against HTTPS ChatGPT conversation or conversat
 
 ## Data access and flow
 
-1. **Rendered conversation to memory.** The DOM adapter finds chat messages inside the main conversation area through explicit user role or user turn markers. It extracts recognized visible text containers and stable IDs. It excludes assistant, tool, and system content, composer drafts, edit controls, and recognized attachment containers. The index, full message text, and search query exist in the active content script's memory.
-2. **Explicit save to local storage.** An add-to-favorites or add-to-collection action sends a validated message reference and a short preview to the service worker. It confirms the entry belongs to the sender's current conversation. The worker serializes writes against the current saved state so simultaneous tabs preserve each other's changes.
-3. **Saved jump.** The worker looks up the selected record, validates its canonical HTTPS ChatGPT conversation URL, and uses Chrome to navigate that same tab. A session request keeps the saved key and route for up to ten minutes so the next toolbar activation can find the prompt. Requests are consumed on activation or removed when the tab closes.
-4. **Close and delete.** Closing disconnects DOM and intersection observers, unregisters browser event listeners, cancels timers and highlight animations, and removes the sidebar. Confirming **Delete all saved data** removes the extension's local state. Saved jump requests can only resolve to an entry that still exists.
+1. **Rendered user messages to memory.** The main index reads recognized user-role text containers and stable IDs. Assistant, system, and tool messages are outside the automatic index. Composer drafts, edit controls, and recognized attachment containers are excluded.
+2. **Explicit anchor selection.** Anchor Mode starts from the sidebar after a trusted user action. Selection uses eligible rendered elements in the current conversation. The adapter only reads anchor content when capturing a selected target or resolving a saved target. Matching content is inspected within the identified response or turn. A component may use a bounded accessible label, caption, or neighboring heading in the same response. The adapter stays in the top document's light DOM.
+3. **Explicit save to local storage.** A favorite or collection action saves a validated user message reference and a short preview. Confirming an anchor saves a user-supplied name and description and a versioned locator. The worker checks new records against the sender's current conversation and serializes writes. It constructs stored records from validated fields.
+4. **Saved jump.** For another conversation, the worker verifies the saved canonical HTTPS ChatGPT URL and navigates the clicked tab. It holds the saved key and route in session storage for up to ten minutes so the next toolbar activation can continue the jump. Anchor resolution runs against the corresponding message or turn, checks a fixed semantic type and fingerprint, and accepts only a unique match.
+5. **Close and delete.** Closing or switching conversations ends Anchor Mode, aborts selection listeners, and hides its outline. Closing also disconnects conversation observers and cancels pending retries and highlights. Confirming **Delete all saved data** removes local records and clears pending jump requests. Deleting an anchor removes its collection memberships. ChatGPT's original content stays intact.
 
 Authentication and account data, cookies, site storage, private endpoints, uploaded file contents, and other tabs' contents are outside the extension's access path. The message adapter uses DOM selectors against the active conversation only.
 
@@ -23,11 +24,13 @@ Authentication and account data, cookies, site storage, private endpoints, uploa
 
 | Store | Contents |
 | --- | --- |
-| Chrome local | Canonical conversation URL and ID, message ID or minimal fallback locator, preview up to 180 UTF-16 code units, save timestamp, favorite flag, collection names and memberships, width, and collapsed preference. |
+| Chrome local | Saved prompts keep their existing IDs, previews, flags and timestamps. Anchors store a canonical conversation URL and ID, response or turn IDs, versioned semantic locator, short fingerprints, optional text offsets, user-supplied name and description, and creation time. Collections and display preferences share the same local record. |
 | Chrome session | Top-frame document grants and short-lived saved-jump keys with their destination and expiry. Chrome clears the session store when the browser restarts. |
-| Content memory | Current rendered prompt index, search and view state, element references, and a temporary saved-jump target. |
+| Content memory | Current rendered prompt index, search and view state, selection and saved-jump targets, and temporary fingerprint input scoped to selected or matching elements. |
 
-Chrome extension local storage is unencrypted by default. Other people with access to the profile or its backups may be able to read it. The text fallback contains a noncryptographic fingerprint and text length. It serves only as a locator with an additional preview check. Unstarring a prompt removes its record when no collections reference it. Collection deletion follows the same rule and preserves favorites. [Chrome Storage API](https://developer.chrome.com/docs/extensions/reference/api/storage)
+Chrome extension local storage is unencrypted by default. Other people with access to the profile or its backups may be able to read it. Fingerprints are noncryptographic and serve as locator checks. Saved anchor records contain fingerprints and metadata. The hashing input and response text stay in memory during the operation. [Chrome Storage API](https://developer.chrome.com/docs/extensions/reference/api/storage)
+
+Schema 2 keeps the original **navigator.v1** storage key. The parser normalizes V1 records to schema 2 in memory and keeps existing prompt records, memberships, and preferences. The first successful write saves the updated record as one serialized operation. Reading and validating an already migrated record is idempotent.
 
 ## Network and messaging boundaries
 
@@ -40,19 +43,22 @@ The worker accepts internal messages only when the extension identity, top frame
 - Reviewed application source, packaged scripts, manifest, and production assets. Runtime has zero dependencies. The pinned development dependency is the TypeScript compiler, which is outside the production package.
 - Verified that the manifest requests only **activeTab**, **scripting**, and **storage**, and has no static content script or persistent host grant. Verified that the unpacked extension stays uninitialized before activation and on an unrelated synthetic HTTPS origin.
 - Checked source and built scripts for network calls, dynamic code execution, unsafe HTML insertion, site storage and cookie access, and remote resource references. The artifact tests assert the expected manifest, bundled resources, and disallowed API patterns.
-- Verified safe text rendering of synthetic script and image payloads, URL rejection, malformed storage validation, sender checks, DOM observation cleanup, and a confirmed data reset.
-- Verified with a fresh Chrome profile that saving writes a limited record, synthetic drafts and assistant text are excluded, and saved records survive Chrome restart.
+- Verified safe text rendering with synthetic script and image payloads in anchor metadata, URL rejection, malformed locator rejection, sender checks, and confirmed data reset.
+- Verified that saved anchor records contain no raw synthetic response text, code, figure labels, frame content, or HTML snapshots. The fixture confirms assistant text stays outside the ordinary index. Chrome's test interception saw only expected fixture traffic and favicon attempts.
+- Verified V1 record migration in Chrome, nested scope rejection, selection cleanup, bounded retries, duplicate rejection, precise scrolling and range highlighting, cross-conversation reactivation, and persistence across Chrome restart.
 
 ## Known limitations and remaining risks
 
 - The adapter targets rendered ChatGPT DOM conventions. ChatGPT can change selectors, split content into new containers, or keep older messages outside the rendered DOM. A changed or virtualized layout can produce a partial index. Public DOM references informed the selectors and the automated suite verifies them on synthetic fixtures. [Public ChatGPT DOM reference](https://github.com/sevenevesai/capsula/blob/main/docs/chatgpt-dom-structure.md)
-- Cross-conversation jumps require toolbar reactivation. A deleted conversation, changed branch, edited text-only prompt, or duplicated fingerprint can prevent resolution. Identical unstable prompts remain separately navigable while rendered.
+- Cross-conversation jumps require toolbar reactivation. Edited, moved to a different response, missing, or ambiguous targets can fail resolution. The resolver can accommodate changes to viewport dimensions, sibling order, and wrapper styling when the identifying content and response stay recognizable.
+- Embedded documents and shadow internals are inaccessible. Select an identifiable host in the rendered light DOM. Opaque components can use their caption, title, or section heading to identify the container. Their internal contents cannot be verified.
+- A selected text range needs verifiable offsets in one eligible text block. Changes to the text or its semantic divisions can make a range unavailable. Very large text blocks above the fingerprinting limit may also be unavailable.
 - A web page controls its own layout and conversation markup. Shadow DOM is a UI isolation measure. Chrome, the installed extension package, and the integrity of the ChatGPT page remain part of the trust boundary.
 - The runtime uses permissions and validation as independent controls. This is a source and build review with automated tests.
 
 ## Tests performed and outstanding verification
 
-Strict TypeScript and the production build passed. All 10 unit and artifact tests passed. All eight browser scenarios passed on Chrome 158.0.8127.88 using offline synthetic pages and a disposable profile. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
+Strict TypeScript and the production build passed. All 15 unit and artifact tests and 15 browser scenarios passed on Chrome 158.0.8127.88 using offline synthetic pages and disposable profiles. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
 
-Live authenticated ChatGPT, older Chrome versions, screen-reader behavior, and independent security testing were outside the performed checks. A network-backed npm install and npm registry audit were unavailable in this environment. Builds used the installed TypeScript 5.9.3 compiler.
+Live authenticated ChatGPT, older Chrome versions, screen-reader behavior, and independent security testing were outside the performed checks. Builds used the installed TypeScript 5.9.3 compiler.
 

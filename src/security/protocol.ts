@@ -1,4 +1,5 @@
-import { isChatPage, isMessageKey, record } from './validation';
+import { isChatPage, record } from './validation';
+import { isSavedKey } from './anchors';
 import { parseMutation, type Mutation } from '../storage/model';
 
 export const CHANNEL = 'chatgpt-navigator.v1';
@@ -7,7 +8,7 @@ export type Request = { action: 'read' } | { action: 'pending' } | { action: 'op
 export function parseRequest(value: unknown): Request | undefined {
   if (!record(value) || value.channel !== CHANNEL) return;
   if (value.action === 'read' || value.action === 'pending') return { action: value.action };
-  if (value.action === 'open' && isMessageKey(value.key)) return { action: value.action, key: value.key };
+  if (value.action === 'open' && isSavedKey(value.key)) return { action: value.action, key: value.key };
   return parseMutation(value);
 }
 

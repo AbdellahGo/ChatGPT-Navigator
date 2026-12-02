@@ -8,12 +8,16 @@ function behavior(): ScrollBehavior {
 export class Navigation {
   private timer: ReturnType<typeof setTimeout> | undefined;
   private highlight: Animation | undefined;
+  private rangeLife: AbortController | undefined;
   private observer: IntersectionObserver | undefined;
   private observed: IndexedMessage[] = [];
   private root: HTMLElement | null = null;
   private visible = new Set<HTMLElement>();
 
-  constructor(private readonly onActive: (key: string | undefined) => void) {}
+  constructor(
+    private readonly onActive: (key: string | undefined) => void,
+    private readonly onRange: (rect?: DOMRect) => void,
+  ) {}
 
   update(messages: IndexedMessage[], area: HTMLElement | null): void {
     const root = scrollContainer(messages[0]?.element ?? area);
@@ -43,25 +47,45 @@ export class Navigation {
   }
 
   jump(message: IndexedMessage): boolean {
-    const { element } = message;
+    return this.jumpTo(message.element, undefined, message.key);
+  }
+
+  reveal(element: HTMLElement): boolean {
+    return this.scrollTo(element, undefined, 'instant');
+  }
+
+  jumpTo(element: HTMLElement, range?: Range, key?: string): boolean {
+    if (!this.scrollTo(element, range, behavior())) return false;
+    if (key) this.onActive(key);
+    this.clearHighlight();
+    if (range) {
+      this.rangeLife = new AbortController();
+      const paint = () => this.onRange(element.isConnected ? range.getBoundingClientRect() : undefined);
+      window.addEventListener('scroll', paint, { capture: true, signal: this.rangeLife.signal });
+      window.addEventListener('resize', paint, { signal: this.rangeLife.signal });
+      paint();
+    } else {
+      this.highlight = element.animate([
+        { outline: '3px solid #477fed', outlineOffset: '4px' },
+        { outline: '3px solid #477fed', outlineOffset: '4px' },
+        { outline: '3px solid transparent', outlineOffset: '4px' },
+      ], { duration: 1700, easing: 'ease-out' });
+    }
+    this.timer = setTimeout(() => this.clearHighlight(), 1750);
+    return true;
+  }
+
+  private scrollTo(element: HTMLElement, range: Range | undefined, motion: ScrollBehavior): boolean {
     if (!element.isConnected) return false;
-    const scroller = scrollContainer(element);
+    const scroller = scrollContainer(element.parentElement ?? element);
     if (!scroller) return false;
     const inset = topInset(element.ownerDocument, scroller);
     const origin = scroller === element.ownerDocument.scrollingElement ? 0
       : scroller.getBoundingClientRect().top + scroller.clientTop;
     scroller.scrollTo({
-      top: Math.max(0, scroller.scrollTop + element.getBoundingClientRect().top - origin - inset),
-      behavior: behavior(),
+      top: Math.max(0, scroller.scrollTop + (range ?? element).getBoundingClientRect().top - origin - inset),
+      behavior: motion,
     });
-    this.onActive(message.key);
-    this.clearHighlight();
-    this.highlight = element.animate([
-      { outline: '3px solid #477fed', outlineOffset: '4px' },
-      { outline: '3px solid #477fed', outlineOffset: '4px' },
-      { outline: '3px solid transparent', outlineOffset: '4px' },
-    ], { duration: 1700, easing: 'ease-out' });
-    this.timer = setTimeout(() => this.clearHighlight(), 1750);
     return true;
   }
 
@@ -77,6 +101,11 @@ export class Navigation {
     this.timer = undefined;
     this.highlight?.cancel();
     this.highlight = undefined;
+    if (this.rangeLife) {
+      this.rangeLife.abort();
+      this.rangeLife = undefined;
+      this.onRange();
+    }
   }
 
   close(): void {

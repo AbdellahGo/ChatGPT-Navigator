@@ -1,4 +1,5 @@
 import { conversation, isChatPage, type Conversation } from '../security/validation';
+import type { SavedAnchor } from '../security/anchors';
 import { type Mutation, type SavedMessage } from '../storage/model';
 import { Sidebar } from '../components/sidebar';
 import { changeSaved, openConversation, pendingMessage, savedState } from './client';
@@ -6,6 +7,8 @@ import { conversationArea, readConversation, theme, type RenderedMessage } from 
 import { MessageIndex, resolveSaved, type IndexedMessage } from './message-index';
 import { Navigation } from './navigation';
 import { observeConversation } from './observer';
+import { resolveAnchor } from './anchors/locator';
+import { AnchorSelection } from './anchors/selection';
 
 interface Instance {
   reveal(): void;
@@ -33,12 +36,13 @@ function start(): void {
   let messages: IndexedMessage[] = [];
   let lastRendered: RenderedMessage[] = [];
   let outgoing = new WeakMap<HTMLElement, RenderedMessage>();
-  let selected: SavedMessage | undefined;
+  let outgoingBlocked = false;
+  let selected: SavedMessage | SavedAnchor | undefined;
   let pendingTimer: ReturnType<typeof setTimeout> | undefined;
   let revision = 0;
   let routeVersion = 0;
   let notice = '';
-  const navigator = new Navigation((key) => panel.setActive(key));
+  const navigator = new Navigation((key) => panel.setActive(key), (rect) => panel.drawAnchorOutline(rect, true));
   const panel = new Sidebar({
     close: () => life.abort(),
     refresh: () => {
@@ -51,22 +55,40 @@ function start(): void {
       if (!navigator.top(conversationArea(document))) setNotice('The conversation scroll area is unavailable.');
     },
     jump: (message) => {
+      selection.stop();
       clearNotice();
       if (!navigator.jump(message)) {
         scan();
         setNotice('That message is no longer visible. Refresh or scroll the conversation.');
       }
     },
-    open: (message) => {
-      if (message.conversationId === chat?.id) {
-        waitFor(message);
+    open: (item) => {
+      selection.stop();
+      clearSelection();
+      const here = 'favorite' in item ? item.conversationId === chat?.id : item.url === chat?.url;
+      if (here) {
+        waitFor(item);
       } else {
         setNotice('Opening conversation. Click the extension icon again after it loads to jump to the saved message.');
-        void openConversation(message.key).catch(() => {
+        void openConversation(item.key).catch(() => {
           if (!life.signal.aborted) setNotice('Could not open the saved conversation.');
         });
       }
     },
+    startAnchors: () => {
+      if (!anchorArea()) {
+        setNotice('Open a rendered conversation before selecting an anchor.');
+        return;
+      }
+      clearSelection();
+      clearNotice();
+      navigator.clearHighlight();
+      selection.start();
+    },
+    stopAnchors: () => selection.stop(),
+    stepAnchor: (direction) => selection.step(direction),
+    useAnchorTarget: () => selection.useHighlighted(),
+    useAnchorText: () => selection.useText(),
     write: async (mutation: Mutation) => {
       if (life.signal.aborted) return false;
       const current = ++revision;
@@ -75,8 +97,13 @@ function start(): void {
         if (!life.signal.aborted && current === revision) {
           panel.updateState(state);
           if (mutation.action === 'reset') {
+            selection.stop();
             clearSelection();
+            navigator.clearHighlight();
             setNotice('All Navigator data was deleted.');
+          } else if (mutation.action === 'delete-anchor' && selected?.key === mutation.key) {
+            clearSelection();
+            clearNotice();
           }
         }
         return true;
@@ -89,6 +116,20 @@ function start(): void {
       }
     },
   }, life.signal);
+  const selection = new AnchorSelection({
+    area: anchorArea,
+    sidebar: panel.host,
+    outline: (rect) => panel.drawAnchorOutline(rect),
+    mode: (active) => {
+      panel.setAnchorMode(active);
+      if (!active) clearNotice();
+    },
+    reveal: (element) => { navigator.reveal(element); },
+    selected: (target) => {
+      if (chat && anchorArea()) panel.createAnchor(chat.url, target);
+    },
+    notice: setNotice,
+  });
 
   const handle: Instance = {
     reveal: () => {
@@ -112,9 +153,19 @@ function start(): void {
     pendingTimer = undefined;
   }
 
-  function waitFor(message: SavedMessage): void {
+  function anchorArea(): HTMLElement | null {
+    return !life.signal.aborted && !outgoingBlocked && chat && conversation(location.href)?.url === chat.url
+      ? conversationArea(document) : null;
+  }
+
+  function waitFor(message: SavedMessage | SavedAnchor): void {
     clearSelection();
     selected = message;
+    if (!('favorite' in message)) {
+      setNotice('Looking for the saved anchor in this conversation.');
+      retryAnchor(message, 0);
+      return;
+    }
     if (trySelection()) return;
     setNotice('Looking for the saved message in this conversation…');
     pendingTimer = setTimeout(() => {
@@ -125,12 +176,31 @@ function start(): void {
   }
 
   function trySelection(): boolean {
-    if (!selected) return false;
+    if (!selected || !('favorite' in selected)) return false;
     const target = resolveSaved(selected, chat?.id, messages);
     if (!target || !navigator.jump(target)) return false;
     clearSelection();
     clearNotice();
     return true;
+  }
+
+  function retryAnchor(anchor: SavedAnchor, attempt: number): void {
+    if (life.signal.aborted || selected?.key !== anchor.key) return;
+    const target = resolveAnchor(anchorArea(), chat, anchor);
+    if (typeof target === 'object' && navigator.jumpTo(target.element, target.range)) {
+      clearSelection();
+      clearNotice();
+      return;
+    }
+    const delay = [180, 400, 800, 1400, 2200][attempt];
+    if (delay === undefined) {
+      pendingTimer = undefined;
+      setNotice(target === 'ambiguous'
+        ? 'Anchor unavailable: several elements match its saved location.'
+        : 'Anchor unavailable in the rendered conversation. Scroll to load the response, or check the branch and refresh.');
+      return;
+    }
+    pendingTimer = setTimeout(() => retryAnchor(anchor, attempt + 1), delay);
   }
 
   function syncRoute(): boolean {
@@ -143,10 +213,12 @@ function start(): void {
     const next = conversation(currentUrl);
     if (next?.url === chat?.url && routeVersion > 0) return false;
     routeVersion += 1;
+    selection.stop();
     if (chat?.id && next?.id !== chat.id) {
       for (const message of lastRendered) outgoing.set(message.element, message);
     }
     chat = next;
+    outgoingBlocked = true;
     clearSelection();
     clearNotice();
     navigator.close();
@@ -160,10 +232,14 @@ function start(): void {
     syncRoute();
     if (life.signal.aborted) return;
     const area = conversationArea(document);
+    outgoingBlocked = false;
     const rendered = readConversation(area).filter((message) => {
       const before = outgoing.get(message.element);
       if (!before) return true;
-      if (before.messageId === message.messageId && before.turnId === message.turnId && before.text === message.text) return false;
+      if (before.messageId === message.messageId && before.turnId === message.turnId && before.text === message.text) {
+        outgoingBlocked = true;
+        return false;
+      }
       outgoing.delete(message.element);
       return true;
     });
@@ -187,7 +263,7 @@ function start(): void {
       if (!checkPending || route !== routeVersion) return;
       const key = await pendingMessage();
       if (life.signal.aborted || route !== routeVersion || version !== revision) return;
-      const message = state.saved.find((item) => item.key === key);
+      const message = state.saved.find((item) => item.key === key) ?? state.anchors.find((item) => item.key === key);
       if (key === 'unavailable') setNotice('The saved conversation did not open. It may have been removed or access may have changed.');
       if (message) waitFor(message);
     } catch {
@@ -196,6 +272,7 @@ function start(): void {
   }
 
   life.signal.addEventListener('abort', () => {
+    selection.stop();
     navigator.close();
     clearSelection();
     messages = [];

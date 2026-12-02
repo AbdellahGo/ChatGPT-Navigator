@@ -10,6 +10,7 @@ import { Browser, Page, until } from './cdp.mjs';
 
 const A = 'https://chatgpt.com/c/synthetic-a';
 const B = 'https://chatgpt.com/c/synthetic-b';
+const ANCHOR = 'https://chatgpt.com/c/synthetic-anchors';
 const EMPTY = 'https://chatgpt.com/c/synthetic-empty';
 const OUTSIDE = 'https://example.invalid/';
 const fixture = (name) => readFileSync(new URL('fixtures/' + name + '.html', import.meta.url), 'utf8');
@@ -18,6 +19,7 @@ const fixtureB = fixture('conversation-b');
 const fixtures = new Map([
   [A, fixtureA], [B, fixtureB], [EMPTY, '<!doctype html><title>Empty synthetic route</title><p>No main element</p>'],
   [OUTSIDE, fixtureA],
+  [ANCHOR, fixture('anchor-conversation')],
 ]);
 
 async function load(browser) {
@@ -286,6 +288,270 @@ test('unpacked Chrome extension on offline synthetic conversations', { timeout: 
     await expectIncludes(reopened, '.activity', 'All Navigator data was deleted');
     const local = await withWorker(browser, id, 'chrome.storage.local.get(null)');
     assert.deepEqual(local, {});
+  });
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
+
+async function clickPage(page, selector, hoverOnly = false, inset = false) {
+  const point = await page.evaluate('(function (selector, inset) { const item = document.querySelector(selector); ' +
+    'item.scrollIntoView({ block: "center", behavior: "instant" }); const rect = item.getBoundingClientRect(); ' +
+    'return { x: rect.x + rect.width / 2, y: rect.y + (inset ? 5 : rect.height / 2) }; })(' +
+    JSON.stringify(selector) + ', ' + inset + ')');
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+  if (hoverOnly) return;
+  for (const type of ['mousePressed', 'mouseReleased']) {
+    await page.send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  }
+}
+
+async function saveAnchor(page, selector, label, name, description = '', collection) {
+  await page.click('button', 'Select anchor');
+  await clickPage(page, selector, false, label === 'Writing block');
+  await expectText(page, '.anchor-kind', label);
+  await page.input(name);
+  if (description) {
+    await page.click('.dialog textarea');
+    await page.input(description);
+  }
+  if (collection) await page.click('.anchor-collections .membership-choice', collection);
+  await page.click('.dialog button', 'Save anchor');
+  await expectIncludes(page, '.list', name);
+}
+
+async function anchorJump(page, name) {
+  await page.evaluate('scroller.scrollTop = 0');
+  const index = await page.shadow(function (name) {
+    return [...this.querySelectorAll('.anchor-row .jump')].findIndex((jump) => jump.querySelector('strong').textContent === name);
+  }, name);
+  assert.ok(index >= 0, name);
+  await page.click('.anchor-row .jump', '', index);
+}
+
+async function expectJump(page, selector, shouldScroll = true) {
+  const target = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  await until(() => page.evaluate(target + '.getAnimations().length > 0'), 'precise highlight on ' + selector);
+  if (shouldScroll) await until(() => page.evaluate('scroller.scrollTop > 300 && ' + target +
+    '.getBoundingClientRect().top < scroller.getBoundingClientRect().top + 115'), 'scroll to ' + selector);
+}
+
+test('Smart Anchors in unpacked Chrome with offline synthetic responses', { timeout: 95000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  let browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const key = 'synthetic-anchors:message:msg-prompt';
+  const old = {
+    version: 1, saved: [{ key, url: ANCHOR, locator: { kind: 'message', id: 'msg-prompt' },
+      preview: 'Please explain the example.', favorite: true, createdAt: 1, conversationId: 'synthetic-anchors' }],
+    collections: [{ id: 'fixture-collection', name: 'Already saved', keys: [key] }], preferences: { width: 390, collapsed: false },
+  };
+  await withWorker(browser, id, 'chrome.storage.local.set({"navigator.v1": ' + JSON.stringify(old) + '})');
+  const page = await Page.create(browser, fixtures, requests);
+  await page.navigate(ANCHOR);
+  await page.trigger(id);
+  await expectText(page, '.count', '1 message');
+
+  await t.test('selection starts explicitly, preserves normal links outside mode and cancels cleanly', async () => {
+    assert.doesNotMatch(await page.text('.list'), /ASSISTANT BODY|PRIVATE FIXTURE|synthetic_private_code/u);
+    await page.click('.tab', 'Anchors');
+    await expectText(page, '.count', '0 anchors');
+    await clickPage(page, '#target-paragraph');
+    assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
+    await page.click('button', 'Select anchor');
+    await page.evaluate('const forged = document.createElement("section"); forged.dataset.turn = "assistant"; forged.dataset.turnId = "nested-forgery"; const p = document.createElement("p"); p.id = "forged-target"; p.textContent = "Nested synthetic target"; forged.append(p); answer.append(forged);');
+    await clickPage(page, '#forged-target');
+    assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
+    await clickPage(page, '#inner-diagram', true);
+    assert.ok(await until(() => page.shadow(function () {
+      return !this.querySelector('.anchor-outline').hidden;
+    }), 'selection outline'));
+    await page.evaluate('document.getElementById("target-link").addEventListener("click", event => { window.nativeLink = (window.nativeLink || 0) + 1; event.preventDefault(); });');
+    await page.evaluate('document.getElementById("target-paragraph").click()');
+    assert.ok(await page.shadow(function () { return !this.querySelector('.dialog').open; }));
+    await page.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
+    assert.ok(await page.shadow(function () { return this.querySelector('.anchor-outline').hidden; }));
+    await clickPage(page, '#target-link');
+    assert.equal(await page.evaluate('window.nativeLink'), 1);
+    await page.click('button', 'Select anchor');
+    await clickPage(page, '#target-link');
+    await expectText(page, '.anchor-kind', 'Paragraph');
+    assert.equal(await page.evaluate('window.nativeLink'), 1);
+    await page.click('.dialog button', 'Cancel');
+    await expectText(page, '.count', '0 anchors');
+  });
+
+  await t.test('creates typed anchors and preserves V1 saved data in a mixed collection', async () => {
+    await saveAnchor(page, '#target-heading', 'Heading', 'Heading anchor');
+    await saveAnchor(page, '#target-paragraph', 'Paragraph', 'Paragraph anchor', 'Résumé scolaire');
+    await saveAnchor(page, '#target-code', 'Code block', 'Code anchor');
+    await saveAnchor(page, '#target-table td', 'Table', 'Table anchor');
+    await saveAnchor(page, '#inner-diagram', 'Diagram', 'Diagram anchor', 'Overview', 'Already saved');
+    await saveAnchor(page, '#image-inner', 'Image', 'Image anchor');
+    await saveAnchor(page, '#target-chart canvas', 'Chart', 'Chart anchor');
+    await expectText(page, '.count', '7 anchors');
+    const stored = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'];
+    assert.equal(stored.version, 2);
+    assert.deepEqual(stored.saved, old.saved);
+    assert.deepEqual(stored.preferences, old.preferences);
+    const diagram = stored.anchors.find((item) => item.locator.type === 'diagram');
+    assert.deepEqual(stored.collections[0].keys, [key, diagram.key]);
+    assert.deepEqual(diagram.locator.owner, { role: 'assistant', messageId: 'anchor-response', turnId: 'anchor-turn' });
+    assert.doesNotMatch(JSON.stringify(stored), /ASSISTANT BODY|synthetic_private_code|A flows to B|FRAME PRIVATE|Illustrated fixture|Overview<\/p>/u);
+    await page.click('.tab', 'Collections');
+    await page.click('button', 'Already saved');
+    await expectText(page, '.count', '2 items');
+    await expectIncludes(page, '.list', 'Message');
+    await expectIncludes(page, '.list', 'Diagram');
+    await page.click('.tab', 'Anchors');
+  });
+
+  await t.test('handles selected text and keyboard-driven container selection', async () => {
+    await saveAnchor(page, '#prompt', 'Content block', 'Prompt anchor');
+    await saveAnchor(page, '#target-writing', 'Writing block', 'Writing anchor');
+    const current = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'];
+    assert.equal(current.anchors.find((item) => item.name === 'Prompt anchor').locator.owner.role, 'user');
+    await page.click('button', 'Delete anchor Prompt anchor');
+    await page.click('.dialog button', 'Delete anchor');
+    await page.click('button', 'Delete anchor Writing anchor');
+    await page.click('.dialog button', 'Delete anchor');
+    await expectText(page, '.count', '7 anchors');
+    await page.click('button', 'Select anchor');
+    await page.evaluate('(function () { const e = document.getElementById("range-text"); e.scrollIntoView({block:"center"}); ' +
+      'getSelection().setBaseAndExtent(e.firstChild, 0, e.firstChild, e.firstChild.length); })()');
+    await page.click('button', 'Use selected text');
+    await expectText(page, '.anchor-kind', 'Paragraph · Text range');
+    await page.input('Selected phrase');
+    await page.click('.dialog button', 'Save anchor');
+    await expectText(page, '.count', '8 anchors');
+    await anchorJump(page, 'Selected phrase');
+    assert.ok(await until(() => page.shadow(function () { return !this.querySelector('.range-outline').hidden; }), 'range highlight'));
+    await until(() => page.evaluate('scroller.scrollTop > 400'), 'scroll to the text range');
+    await page.click('button', 'Select anchor');
+    for (let count = 0; count < 22; count += 1) {
+      await page.click('button', 'Next target');
+      const onFrame = await page.shadow(function () {
+        const outline = this.querySelector('.anchor-outline');
+        const frame = document.getElementById('target-frame');
+        return !outline.hidden && Math.abs(outline.getBoundingClientRect().top - frame.getBoundingClientRect().top) < 2;
+      });
+      if (onFrame) break;
+    }
+    await page.click('button', 'Use highlighted target');
+    await expectText(page, '.anchor-kind', 'Embedded content');
+    await page.input('Frame container');
+    await page.click('.dialog button', 'Save anchor');
+    await expectText(page, '.count', '9 anchors');
+  });
+
+  await t.test('searches and edits metadata safely, removes memberships and deletes anchors', async () => {
+    await page.click('.search input');
+    await page.input('resume scolaire');
+    await expectText(page, '.count', '1 matching anchor · 9 total');
+    await page.click('button', 'Clear search');
+    await page.click('button', 'Edit anchor Heading anchor');
+    await page.input('<img src=x>');
+    await page.click('.dialog textarea');
+    await page.input('<script>synthetic payload</script>');
+    await page.click('.dialog button', 'Save changes');
+    await expectIncludes(page, '.list', '<script>synthetic payload</script>');
+    assert.equal(await page.shadow(function () { return this.querySelectorAll('img,script').length; }), 0);
+    await page.click('button', 'Organize anchor Image anchor');
+    await page.click('.membership-choice', 'Already saved');
+    await page.click('button', 'Close dialog');
+    await page.click('.tab', 'Collections');
+    await page.click('button', 'Already saved');
+    await expectText(page, '.count', '3 items');
+    await page.click('button', 'Remove anchor from this collection', 1);
+    await expectText(page, '.count', '2 items');
+    await page.click('.tab', 'Anchors');
+    await expectText(page, '.count', '9 anchors');
+    await page.click('button', 'Delete anchor Code anchor');
+    await page.click('.dialog button', 'Delete anchor');
+    await expectText(page, '.count', '8 anchors');
+    assert.ok(await page.evaluate('!!document.querySelector("#target-code")'));
+  });
+
+  await t.test('resolves after reload and layout changes and refuses ambiguous or changed targets', async () => {
+    await page.navigate(ANCHOR);
+    assert.deepEqual(await page.roots(), []);
+    await page.trigger(id);
+    await expectText(page, '.count', '1 message');
+    await page.click('.tab', 'Anchors');
+    await expectText(page, '.count', '8 anchors');
+    await page.send('Emulation.setDeviceMetricsOverride', { width: 930, height: 690, deviceScaleFactor: 1, mobile: false });
+    await page.evaluate('document.querySelector("#answer .spacer").style.height = "770px";');
+    await page.evaluate('(function () { const article = document.getElementById("answer").closest("article"); ' +
+      'const mirror = article.cloneNode(true); mirror.id = "hidden-response-copy"; mirror.style.display = "none"; article.after(mirror); })()');
+    await anchorJump(page, 'Diagram anchor');
+    await expectJump(page, '#target-diagram');
+    await page.evaluate('document.getElementById("hidden-response-copy").remove()');
+    assert.equal(await page.evaluate('document.querySelector("#inner-diagram").getAnimations().length'), 0);
+    await page.evaluate('window.delayedFigure = document.getElementById("target-diagram"); window.delayedFigure.remove();');
+    await anchorJump(page, 'Diagram anchor');
+    await expectIncludes(page, '.activity', 'Looking for the saved anchor');
+    await page.evaluate('window.setTimeout(() => document.getElementById("target-image").before(window.delayedFigure), 420);');
+    await expectJump(page, '#target-diagram');
+    await page.click('button', 'Select anchor');
+    await clickPage(page, '#duplicate-one');
+    await expectIncludes(page, '.activity', 'Several elements');
+    await page.click('button', 'Cancel selection');
+    await page.evaluate('document.getElementById("target-diagram").after(document.getElementById("target-diagram").cloneNode(true));');
+    await anchorJump(page, 'Diagram anchor');
+    await until(async () => (await page.text('.activity'))?.includes('several elements match'), 'ambiguous anchor', 6600);
+    await page.evaluate('document.querySelectorAll("#target-diagram")[1].remove(); document.querySelector("#target-paragraph").textContent = "Modified in a different branch.";');
+    await anchorJump(page, 'Paragraph anchor');
+    await until(async () => (await page.text('.activity'))?.includes('Anchor unavailable'), 'changed anchor unavailable', 6600);
+  });
+
+  await t.test('cleans up on SPA transitions and reactivates for a cross-conversation anchor jump', async () => {
+    await page.click('button', 'Select anchor');
+    await clickPage(page, '#target-heading', true);
+    await page.evaluate('history.pushState({}, "", ' + JSON.stringify(B) + ')');
+    assert.ok(await until(() => page.shadow(function () { return this.querySelector('.anchor-outline').hidden; }), 'mode cleanup on SPA change'));
+    await page.navigate(B);
+    await page.trigger(id);
+    await expectText(page, '.count', '2 messages');
+    await page.click('.tab', 'Anchors');
+    await expectIncludes(page, '.list', 'Other conversations');
+    await page.click('button', 'Current conversation only');
+    await expectText(page, '.count', '0 anchors');
+    await page.click('button', 'Current conversation only');
+    await anchorJump(page, 'Diagram anchor');
+    await until(() => page.evaluate('location.href === ' + JSON.stringify(ANCHOR) + ' && document.readyState === "complete"'), 'open anchor origin');
+    assert.deepEqual(await page.roots(), []);
+    await page.trigger(id);
+    await expectJump(page, '#target-diagram');
+  });
+
+  await t.test('persists anchors across restart and resets both saved entry types on confirmation', async () => {
+    await browser.close();
+    browser = new Browser(profile);
+    await browser.send('Browser.getVersion');
+    const reopenedId = await load(browser);
+    assert.equal(reopenedId, id);
+    const reopened = await Page.create(browser, fixtures, requests);
+    await reopened.navigate(ANCHOR);
+    await reopened.trigger(id);
+    await expectText(reopened, '.count', '1 message');
+    await reopened.click('.tab', 'Anchors');
+    await expectText(reopened, '.count', '8 anchors');
+    await withWorker(browser, id, 'chrome.storage.session.set({"pending:707": { url: ' + JSON.stringify(ANCHOR) + ' }})');
+    await reopened.click('button', 'Local data settings');
+    await reopened.click('.dialog button', 'Delete all saved data');
+    await reopened.click('.dialog button', 'Delete all saved data');
+    await expectText(reopened, '.count', '0 anchors');
+    await reopened.click('.tab', 'Favorites');
+    await expectText(reopened, '.count', '0 favorites');
+    assert.deepEqual(await withWorker(browser, id, 'chrome.storage.local.get(null)'), {});
+    assert.deepEqual(await withWorker(browser, id, 'chrome.storage.session.get("pending:707")'), {});
   });
   assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
 });

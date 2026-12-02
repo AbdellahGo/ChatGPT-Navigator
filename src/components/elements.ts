@@ -24,6 +24,15 @@ const ICONS = {
   shield: 'M12 3 4 6v5c0 4.4 3.2 7.8 8 10 4.8-2.2 8-5.6 8-10V6z M9 12l2 2 4-4',
   edit: 'M4 20h4L20 8l-4-4L4 16z M14 6l4 4',
   trash: 'M4 6h16 M9 6V3h6v3 M6 6l1 14h10l1-14 M10 10v6 M14 10v6',
+  anchor: 'M12 7v14 M9 4a3 3 0 1 0 6 0 3 3 0 1 0-6 0z M4 13H2v3 M20 13h2v3 M2 13c1 5 5 8 10 8s9-3 10-8 M8 10h8',
+  text: 'M4 5h16 M4 10h16 M4 15h12 M4 20h8',
+  code: 'm8 6-6 6 6 6 m8-12 6 6-6 6 M14 5l-4 14',
+  table: 'M3 5h18v14H3z M3 10h18 M3 15h18 M9 10v9 M15 10v9',
+  diagram: 'M9 3h6v5H9z M3 16h6v5H3z M15 16h6v5h-6z M12 8v4 M6 16v-4h12v4',
+  chart: 'M4 3v17h17 M8 16v-4 M13 16V8 M18 16V5',
+  image: 'M3 4h18v16H3z M3 16l5-5 5 5 3-3 5 4 M16 8h.02',
+  list: 'M8 6h12 M8 12h12 M8 18h12 M4 6h.01 M4 12h.01 M4 18h.01',
+  target: 'M8 3H3v5 M16 3h5v5 M3 16v5h5 M21 16v5h-5 M12 8v8 M8 12h8',
 } as const;
 
 export type Icon = keyof typeof ICONS;

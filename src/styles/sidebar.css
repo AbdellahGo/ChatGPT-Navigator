@@ -45,7 +45,7 @@
   --mark: #5b4924;
   color-scheme: dark;
 }
-button, input { font: inherit; color: inherit; }
+button, input, textarea { font: inherit; color: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: default; opacity: .46; }
 button:focus-visible, input:focus-visible, .resize:focus-visible {
@@ -132,7 +132,7 @@ svg { flex: 0 0 auto; width: 17px; height: 17px; fill: none; stroke: currentColo
 .search input::placeholder { color: var(--muted); }
 .search input::-webkit-search-cancel-button { display: none; }
 .tabs { display: flex; gap: 2px; margin: 0 14px; padding: 3px; border-radius: 10px; background: var(--surface); }
-.tab { flex: 1; padding: 5px 3px; white-space: nowrap; font-size: 12px; font-weight: 630; }
+.tab { flex: 1 1 0; min-width: 0; padding: 5px 2px; font-size: 12px; font-weight: 630; line-height: 1.15; }
 .tab:hover { color: var(--ink); }
 .tab[aria-pressed="true"] { background: var(--bg); border-color: var(--line); color: var(--accent); }
 .toolbar { padding: 7px 12px 6px 15px; flex: none; }
@@ -194,6 +194,18 @@ mark { color: inherit; background: var(--mark); border-radius: 2px; }
 .dialog-form .button { justify-self: end; }
 .membership-choice { display: flex; align-items: center; gap: 7px; padding: 6px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; cursor: pointer; }
 .membership-choice input { accent-color: var(--accent); }
+.anchor-outline { position: fixed; pointer-events: none; outline: 2px solid #679aff; outline-offset: 2px; border-radius: 4px; background: rgb(103 154 255 / 9%); }
+.range-outline { background: rgb(103 154 255 / 25%); outline-offset: 0; }
+.anchor-row .jump > svg { margin-block-start: 2px; color: var(--accent); }
+.anchor-description { margin-top: 2px; color: var(--muted); font-size: 12px; }
+.anchor-guide { margin: 0 0 10px; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); }
+.anchor-guide p { color: var(--muted); font-size: 12px; margin: 0 0 7px; }
+.anchor-guide .section-tools { margin-bottom: 0; }
+.anchor-collections { display: grid; gap: 5px; max-height: 132px; overflow: auto; margin: 0; border: 1px solid var(--line); border-radius: 8px; padding: 6px; }
+.anchor-collections legend { font-size: 12px; color: var(--muted); padding-inline: 3px; }
+.anchor-collections .membership-choice { display: flex; }
+.dialog-form .field { resize: vertical; }
+.dialog .form-error { color: var(--danger); }
 @media (max-height: 540px) {
   .panel { top: 54px; bottom: 62px; }
   .header { padding-block: 6px; }

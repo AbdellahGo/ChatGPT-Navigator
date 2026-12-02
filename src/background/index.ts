@@ -1,6 +1,7 @@
 import { Repository } from '../storage/repository';
 import { isEligibleSender, parseRequest, type Request } from '../security/protocol';
-import { conversation, isChatPage, isMessageKey, record } from '../security/validation';
+import { conversation, isChatPage, record } from '../security/validation';
+import { isSavedKey } from '../security/anchors';
 
 const local = chrome.storage.local;
 const session = chrome.storage.session;
@@ -48,16 +49,17 @@ async function handle(request: Request, sender: ExtensionSender): Promise<unknow
   if (request.action === 'pending') {
     const key = pendingKey(tabId);
     const pending = (await session.get(key))[key];
-    if (!record(pending) || !isMessageKey(pending.key)) return null;
+    if (!record(pending) || !isSavedKey(pending.key)) return null;
     await session.remove(key);
     if (typeof pending.expires !== 'number' || pending.expires < Date.now()) return null;
     const state = await repository.read();
-    if (!state.saved.some((entry) => entry.key === pending.key)) return null;
+    if (!state.saved.some((entry) => entry.key === pending.key) && !state.anchors.some((entry) => entry.key === pending.key)) return null;
     return pending.url === current?.url ? pending.key : 'unavailable';
   }
   if (request.action === 'open') {
     const state = await repository.read();
-    const saved = state.saved.find((entry) => entry.key === request.key);
+    const saved = state.saved.find((entry) => entry.key === request.key) ??
+      state.anchors.find((entry) => entry.key === request.key);
     const target = saved && conversation(saved.url);
     if (!saved || !target || target.url === current?.url) throw new Error('Invalid destination');
     const key = pendingKey(tabId);
@@ -70,7 +72,10 @@ async function handle(request: Request, sender: ExtensionSender): Promise<unknow
     }
     return null;
   }
-  if (request.action === 'reset') await session.remove(pendingKey(tabId));
+  if (request.action === 'reset') {
+    const pending = Object.keys(await session.get(null)).filter((key) => /^pending:\d+$/u.test(key));
+    if (pending.length) await session.remove(pending);
+  }
   return repository.write(request, current?.url ?? '');
 }
 
