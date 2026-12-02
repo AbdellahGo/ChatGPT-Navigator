@@ -1,4 +1,4 @@
-# Security and privacy review for 1.1.1
+# Security and privacy review for 1.1.2 Phase 1
 
 ## Activation and permissions
 
@@ -40,7 +40,7 @@ The worker accepts internal messages only when the extension identity, top frame
 
 Navigator's editors use the initial blank document of an iframe with no URL or packaged resource. The closed outer shadow root contains the frame and outlines. A second closed shadow root contains the controls. The sandbox allows same-origin DOM construction from the already activated isolated world and native form events. Scripts in the frame are disabled. Navigator cancels form submission and validates operations through its existing worker. Ordinary host window and document keyboard handlers are outside the frame's event path. This separation addresses event dispatch. ChatGPT still controls the containing page and can alter its layout.
 
-The DOM snapshot is git-ignored and outside the build inputs. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
+The raw DOM snapshots are git-ignored and outside the build inputs. Phase 1 uses the accepted-prompt and enclosing turn markers for modern user messages. Assistant response subtrees remain outside ordinary indexing. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
 
 ## Audit results
 
@@ -64,7 +64,7 @@ The DOM snapshot is git-ignored and outside the build inputs. The separate local
 
 ## Tests performed and outstanding verification
 
-Strict TypeScript and the production build passed. All 15 unit and artifact tests and all 19 browser scenarios passed on Chrome 158.0.8127.88 using offline synthetic pages and disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
+The 1.1.1 baseline passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 browser scenarios. Phase 1 passed strict TypeScript, the production build, 15 unit and artifact tests, and 23 Chrome browser scenarios. The modern fixtures are sanitized synthetic markup. All browser checks use disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
 
 Live authenticated ChatGPT, older Chrome versions, screen-reader behavior, and independent security testing were outside the performed checks. Builds used the installed TypeScript 5.9.3 compiler.
 

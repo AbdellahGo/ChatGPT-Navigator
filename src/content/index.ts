@@ -58,10 +58,15 @@ function start(): void {
     },
     jump: (message) => {
       selection.stop();
+      clearSelection();
       clearNotice();
-      if (!navigator.jump(message)) {
-        scan();
-        setNotice('That message is no longer visible. Refresh or scroll the conversation.');
+      const expectedConversation = chat?.url;
+      scan();
+      // Re-resolve the row before jumping. A virtualized view can reuse a
+      // connected element for a different prompt before its observer fires.
+      const target = expectedConversation === chat?.url && messages.find((item) => item.key === message.key);
+      if (!target || !navigator.jump(target)) {
+        setNotice('That message is not currently mounted. Scroll until it appears, then select it again.');
       }
     },
     open: (item) => {
@@ -166,6 +171,8 @@ function start(): void {
 
   function waitFor(message: SavedMessage | SavedAnchor): void {
     clearSelection();
+    if ('favorite' in message) scan();
+    if (life.signal.aborted) return;
     selected = message;
     if (!('favorite' in message)) {
       setNotice('Looking for the saved anchor in this conversation.');

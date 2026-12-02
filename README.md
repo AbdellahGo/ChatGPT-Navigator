@@ -1,4 +1,4 @@
-# ChatGPT Navigator 1.1.1
+# ChatGPT Navigator 1.1.2 — Phase 1, pending live acceptance
 
 ChatGPT Navigator gives long ChatGPT conversations a searchable index of your messages. Jump back to a prompt, star it for later, or use Smart Anchors to bookmark a specific place in a response. It runs locally in Chrome and activates when you click its toolbar icon.
 
@@ -11,7 +11,7 @@ ChatGPT Navigator gives long ChatGPT conversations a searchable index of your me
 
 The production folder is ready to load. Installation from that folder requires Chrome 106 or newer. Building from source requires Node.js 22 or newer.
 
-**Upgrading** — Keep the installed extension and the same **dist** folder. Build 1.1.1 there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.1 keeps that schema.
+**Upgrading** — Keep the installed extension and the same **dist** folder. Use the Phase 1 build of 1.1.2 there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.2 Phase 1 keeps that schema.
 
 ## Use the navigator
 
@@ -35,6 +35,16 @@ Chrome stores favorites, anchors, collections, and display preferences in the cu
 Supported targets include headings, paragraphs, code blocks, tables, lists, diagrams, charts, image containers, writing blocks, rendered prompts, and recognizable embedded containers. For iframes and Shadow DOM components, select the identifiable outer container. A saved text span highlights and scrolls to the range when its block and offsets can still be verified.
 
 The jump checks the current conversation and the containing message or turn, then verifies a type and local fingerprint within that message. Repeated matches are reported as ambiguous. A removed target, edited content, or a different branch can make an anchor unavailable. For older responses, scroll to load the content, then choose the anchor again or refresh the index. The extension stores anchor names, descriptions, and locator metadata locally.
+
+## Phase 1 acceptance on ChatGPT
+
+1. Reload Navigator in **chrome://extensions**, refresh the affected authenticated conversation, and click the toolbar icon.
+2. At the top, middle, and bottom, wait for the prompts to render. Check that the **All messages** tab lists the prompts shown by ChatGPT in their on-page order. Assistant responses and composer drafts should stay outside the list. The mounted count may change as you scroll.
+3. Search for text from a visible prompt, then click the result and confirm Navigator jumps to that exact prompt. Try another prompt after scrolling to a different section.
+4. Star a rendered prompt, create a test collection, add the prompt to it, and reload the tab. Confirm the favorite and collection membership persist. Open a collection dialog and type while checking that the native composer stays unchanged.
+5. Report which steps passed and which failed. If the count is zero or a jump fails, run the local structural diagnostic after the prompts have rendered. Share only the returned object and the step that failed.
+
+The 9, 2, and 3 counts are reference observations and fixture expectations. They can vary on the live page with render timing and viewport. This build shows currently mounted prompts. Conversation-wide accumulation, remounting an unmounted prompt, and modern Smart Anchors remain gated behind the next acceptance steps.
 
 ## Conversation loading
 

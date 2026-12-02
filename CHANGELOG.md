@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2 — Phase 1, pending live acceptance
+
+- Added user-prompt detection for the modern ChatGPT transcript. ChatGPT's accepted prompt IDs and enclosing turn keys are validated before use with existing bookmark formats.
+- Added observer coverage for modern prompt mounts, marker changes, and unmounts. Direct jumps revalidate the mounted target to handle recycled DOM nodes.
+- Added three sanitized snapshots and Chrome coverage for the 9, 2, and 3 mounted windows, ordering, search, direct jumps, favorites, and collections.
+- Kept legacy Smart Anchors, isolated editors, the left layout, storage schema, and extension permissions. Phase 2 and Phase 3 remain pending live acceptance.
+
 ## 1.1.1
 
 - Fixed message extraction for boxless wrappers, self-matching text containers, nested author markers, and unrelated editors elsewhere in a turn.

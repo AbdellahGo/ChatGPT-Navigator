@@ -134,7 +134,8 @@ test('malformed stored anchors and unauthorized or malformed runtime requests ar
 test('release versions match without permissions or dependencies changing', () => {
   const data = (file) => JSON.parse(readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
   const manifest = data('dist/manifest.json');
-  assert.equal(manifest.version, '1.1.1');
+  assert.equal(manifest.version, '1.1.2');
+  assert.match(manifest.version_name, /Phase 1.*pending live acceptance/u);
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage']);
   assert.equal(data('package.json').version, manifest.version);
   assert.equal(data('package-lock.json').packages[''].version, manifest.version);

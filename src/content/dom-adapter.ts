@@ -4,11 +4,21 @@ import { ANCHOR_TEXT_LIMIT, type AnchorOwner, type AnchorType } from '../securit
 const ROLE = '[data-message-author-role]';
 const TURN = '[data-turn="user"],[data-turn="assistant"],[data-turn="tool"],[data-turn="system"]';
 const USER = '[data-message-author-role="user"], [data-turn="user"]';
+const MODERN_RAIL = '[data-rail-chat-transcript]';
+const MODERN_THREAD = '[data-thread-user-message-navigation-content]';
+const MODERN_TURN = '[data-turn-key]';
+const VIRTUAL_TURN = '[data-virtualized-turn]';
+const PROMPT = '[data-accepted-prompt-id]';
+const BUBBLE = '[data-user-message-bubble]';
+const ASSISTANT = '[data-chatgpt-assistant-response]';
+const SEARCH_TARGET = '[data-search-result-target]';
+const USER_MARKERS = BUBBLE + ',' + USER;
 const TEXT = ['[data-message-content]', '.user-message-bubble-color .whitespace-pre-wrap', '.whitespace-pre-wrap', '.user-message-bubble-color'];
 const HIDDEN = '[hidden], [aria-hidden="true"], [inert]';
 const ATTACHMENTS = '[data-attachment-id], [data-testid*="attachment"], [data-testid*="file-preview"]';
 const TEXT_EXCLUDED = [
-  TURN, HIDDEN, 'button', '[role="button"]', 'input', 'textarea', 'select', 'form',
+  TURN, HIDDEN, ASSISTANT, MODERN_TURN, VIRTUAL_TURN, PROMPT, BUBBLE, '[data-conversation-role]',
+  'button', '[role="button"]', 'input', 'textarea', 'select', 'form',
   '[contenteditable]', '[role="textbox"]', 'script', 'style', 'template', 'svg', 'iframe', 'object',
   'nav,[role="toolbar"],[role="menu"],[data-composer-input],[data-thread-scroll-footer],#pending-conversation-input,#prompt-textarea',
   ATTACHMENTS, '.sr-only',
@@ -16,9 +26,9 @@ const TEXT_EXCLUDED = [
 const EXCLUDED = ROLE + ',' + TEXT_EXCLUDED;
 const EDITOR = 'textarea, [contenteditable="true"], [role="textbox"]';
 const AREA = 'main, [role="main"]';
-const THREAD = '[data-thread-user-message-navigation-content],#thread,[data-testid="conversation-thread"]';
+const THREAD = MODERN_RAIL + ',' + MODERN_THREAD + ',#thread,[data-testid="conversation-thread"]';
 const SCROLL_HOST = '.thread-scroll-container,[data-app-action-timeline-scroll]';
-const RELEVANT = [USER, AREA, THREAD, SCROLL_HOST, '[data-thread-opening-skeleton]'].join(', ');
+const RELEVANT = [USER_MARKERS, PROMPT, MODERN_TURN, VIRTUAL_TURN, AREA, THREAD, SCROLL_HOST, '[data-thread-opening-skeleton]'].join(', ');
 const OUTSIDE_CHAT = 'nav,aside,[role="navigation"],[role="toolbar"],[role="menu"],[role="dialog"],[data-thread-scroll-footer],[data-composer-input],#prompt-textarea,#pending-conversation-input';
 const HEADINGS = 'h1,h2,h3,h4,h5,h6,[role="heading"]';
 const TABLES = 'table,[role="table"]';
@@ -47,12 +57,18 @@ export function conversationArea(document: Document): HTMLElement | null {
   for (const main of mains) {
     const scopes = [main, ...main.querySelectorAll<HTMLElement>(THREAD + ',' + SCROLL_HOST)];
     const usable = scopes.filter((scope) => !scope.closest(OUTSIDE_CHAT) && rendered(scope));
+    const rail = usable.find((scope) => scope.matches(MODERN_RAIL) && scope.closest(MODERN_THREAD) &&
+      scope.querySelector(MODERN_TURN + ',' + BUBBLE));
+    if (rail) return rail;
+    const modern = usable.find((scope) => scope.matches(MODERN_RAIL + ',' + MODERN_THREAD) &&
+      scope.querySelector(BUBBLE));
+    if (modern) return modern;
     const ranked = [ ...usable.filter((scope) => scope.matches(THREAD)),
       ...usable.filter((scope) => scope.matches(SCROLL_HOST) && !scope.matches(THREAD)), main ];
     for (const scope of ranked) {
-      const marker = scope.querySelector(TURN + ',' + ROLE);
+      const marker = scope.querySelector(USER_MARKERS + ',' + TURN + ',' + ROLE);
       if (marker && (!marker.closest(OUTSIDE_CHAT) ||
-          [...scope.querySelectorAll(TURN + ',' + ROLE)].some((match) => !match.closest(OUTSIDE_CHAT)))) return scope;
+          [...scope.querySelectorAll(USER_MARKERS + ',' + TURN + ',' + ROLE)].some((match) => !match.closest(OUTSIDE_CHAT)))) return scope;
     }
     fallback ??= ranked[0] ?? null;
   }
@@ -133,11 +149,48 @@ function owns(root: HTMLElement, candidate: HTMLElement, author: boolean): boole
   return author ? !!nearest && authorRoot(nearest) === root : !nearest && candidate.closest(TURN) === root;
 }
 
+function readModernPrompt(bubble: HTMLElement, area: HTMLElement): RenderedMessage | undefined {
+  const prompt = bubble.closest<HTMLElement>(PROMPT);
+  const keyedTurn = bubble.closest<HTMLElement>(MODERN_TURN);
+  const turn = keyedTurn ?? bubble.closest<HTMLElement>(VIRTUAL_TURN);
+  if (!prompt || !turn || !area.contains(turn) || !turn.contains(prompt) ||
+      bubble.parentElement?.closest(BUBBLE) || bubble.closest(ASSISTANT + ',' + OUTSIDE_CHAT) ||
+      bubble.getAttribute('data-user-message-has-prompt') === 'false' || !rendered(bubble)) return;
+
+  const legacyAuthor = bubble.closest(ROLE);
+  const legacyTurn = bubble.closest(TURN);
+  if ((legacyAuthor && legacyAuthor.getAttribute('data-message-author-role') !== 'user') ||
+      (legacyTurn && legacyTurn.getAttribute('data-turn') !== 'user')) return;
+  const inside = (node: HTMLElement) => node.closest(BUBBLE) === bubble && node.closest(PROMPT) === prompt &&
+    !node.closest(ASSISTANT + ',' + OUTSIDE_CHAT + ',' + ATTACHMENTS + ',form,[contenteditable],[role="textbox"],.sr-only') &&
+    rendered(node);
+  if (!inside(bubble)) return;
+  const candidates = [...bubble.querySelectorAll<HTMLElement>('.whitespace-pre-wrap')];
+  if (bubble.matches('.whitespace-pre-wrap')) candidates.unshift(bubble);
+  const textBox = candidates.find((candidate) => {
+    const target = candidate.closest(SEARCH_TARGET);
+    return !!target && bubble.contains(target) && inside(candidate);
+  }) ?? candidates.find(inside);
+  const text = readText(textBox ?? bubble, bubble);
+  const messageId = identifier(prompt, 'data-accepted-prompt-id');
+  const turnId = identifier(keyedTurn, 'data-turn-key');
+  if (!text && [...bubble.querySelectorAll<HTMLElement>(EDITOR)].some(rendered)) return;
+  if (!text && !messageId && !turnId) return;
+  const element = textBox && bubble.getBoundingClientRect().height === 0 ? textBox : bubble;
+  return { element, text, messageId, turnId };
+}
+
 export function readConversation(area: HTMLElement | null): RenderedMessage[] {
   if (!area) return [];
   const messages: RenderedMessage[] = [];
-  for (const element of area.querySelectorAll<HTMLElement>(USER)) {
+  for (const element of area.querySelectorAll<HTMLElement>(USER_MARKERS)) {
     if (!(element instanceof HTMLElement)) continue;
+    if (element.matches(BUBBLE)) {
+      const modern = readModernPrompt(element, area);
+      if (modern) messages.push(modern);
+      continue;
+    }
+    if (element.closest(ASSISTANT + ',' + PROMPT + ',' + BUBBLE) || element.querySelector(BUBBLE)) continue;
     const turn = element.closest<HTMLElement>(TURN);
     const role = element.getAttribute('data-message-author-role');
     if ((role !== null && (role !== 'user' || authorRoot(element) !== element)) ||
@@ -169,9 +222,20 @@ function relevantNode(node: Node): boolean {
   return node instanceof Element && (node.matches(RELEVANT) || !!node.querySelector(RELEVANT));
 }
 
+const MODERN_ATTRIBUTES = new Set([
+  'data-rail-chat-transcript', 'data-virtualized-turn', 'data-turn-key', 'data-accepted-prompt-id',
+  'data-user-message-bubble', 'data-user-message-has-prompt', 'data-search-result-target',
+  'data-chatgpt-assistant-response',
+]);
+
 export function affectsConversation(change: MutationRecord, area: HTMLElement | null): boolean {
   const target = change.target instanceof Element ? change.target : change.target.parentElement;
   if (!target) return false;
+  if (target.closest(ASSISTANT) && change.attributeName !== 'data-chatgpt-assistant-response') return false;
+  if (change.type === 'attributes' && change.attributeName && MODERN_ATTRIBUTES.has(change.attributeName)) {
+    return !!area && (area.contains(target) || target.contains(area));
+  }
+  if (target.closest(BUBBLE + ',' + PROMPT)) return !!area?.contains(target);
   if (change.type === 'attributes' && change.oldValue === 'user' &&
       (change.attributeName === 'data-message-author-role' || change.attributeName === 'data-turn')) {
     return !!area?.contains(target);
@@ -184,7 +248,7 @@ export function affectsConversation(change: MutationRecord, area: HTMLElement | 
   if (change.type === 'attributes') {
     return target === area || !!area?.contains(target) && (
       change.attributeName === 'data-message-author-role' || change.attributeName === 'data-turn' ||
-      !!target.querySelector(USER)
+      !!target.querySelector(USER_MARKERS)
     );
   }
   if (change.type !== 'childList') return false;
@@ -195,6 +259,7 @@ export function affectsConversation(change: MutationRecord, area: HTMLElement | 
 export const OBSERVED_ATTRIBUTES = [
   'data-message-id', 'data-turn-id', 'data-message-author-role', 'data-turn', 'class', 'style', 'hidden', 'aria-hidden', 'inert',
   'data-thread-user-message-navigation-content', 'data-app-action-timeline-scroll', 'data-thread-opening-skeleton',
+  ...MODERN_ATTRIBUTES,
 ];
 
 export function conversationShell(document: Document) {

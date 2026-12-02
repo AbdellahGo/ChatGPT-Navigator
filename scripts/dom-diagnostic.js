@@ -3,9 +3,15 @@
   // Read only marker presence, counts, layout flags, and focus category.
   const markers = {
     navigation_content: '[data-thread-user-message-navigation-content]',
+    rail_transcript: '[data-rail-chat-transcript]',
     classic_thread: '#thread,[data-testid="conversation-thread"]',
     timeline_scroll: '.thread-scroll-container,[data-app-action-timeline-scroll]',
     opening_skeleton: '[data-thread-opening-skeleton]',
+    virtualized_turns: '[data-virtualized-turn]',
+    stable_turn_markers: '[data-turn-key]',
+    accepted_prompt_markers: '[data-accepted-prompt-id]',
+    user_bubbles: '[data-user-message-bubble]',
+    assistant_containers: '[data-chatgpt-assistant-response]',
     composer: '[data-thread-composer-backdrop],#prompt-textarea,#pending-conversation-input',
     native_left_panel: 'aside[data-app-shell-left-panel-appearance],#app-shell-sidebar',
   };

@@ -17,11 +17,14 @@ const OUTSIDE = 'https://example.invalid/';
 const fixture = (name) => readFileSync(new URL('fixtures/' + name + '.html', import.meta.url), 'utf8');
 const fixtureA = fixture('conversation-a');
 const fixtureB = fixture('conversation-b');
+const modernView = (position) => 'https://chatgpt.com/c/synthetic-modern?window=' + position;
+const modernPositions = ['top', 'middle', 'bottom'];
 const fixtures = new Map([
   [A, fixtureA], [B, fixtureB], [EMPTY, '<!doctype html><title>Empty synthetic route</title><p>No main element</p>'],
   [OUTSIDE, fixtureA],
   [ANCHOR, fixture('anchor-conversation')],
   [COMPAT, fixture('chatgpt-compat')],
+  ...modernPositions.map((position) => [modernView(position), fixture('modern-' + position + '-synthetic')]),
 ]);
 
 async function load(browser) {
@@ -290,6 +293,139 @@ test('unpacked Chrome extension on offline synthetic conversations', { timeout: 
     await expectIncludes(reopened, '.activity', 'All Navigator data was deleted');
     const local = await withWorker(browser, id, 'chrome.storage.local.get(null)');
     assert.deepEqual(local, {});
+  });
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
+
+test('Phase 1 modern DOM compatibility in unpacked Chrome', { timeout: 50000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  const browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const page = await Page.create(browser, fixtures, requests);
+  const rail = '#fixture-mounted-turns';
+
+  await t.test('each sanitized capture indexes its mounted prompts in chronological order', async () => {
+    const expected = { top: 9, middle: 2, bottom: 3 };
+    for (const position of modernPositions) {
+      await page.navigate(modernView(position));
+      await page.trigger(id);
+      await expectText(page, '.count', expected[position] + ' messages');
+      const actual = await page.shadow(function () {
+        return [...this.querySelectorAll('.jump .excerpt')].map((element) => element.textContent.trim());
+      });
+      assert.deepEqual(actual, Array.from({ length: expected[position] }, (_, index) =>
+        'Synthetic ' + position + ' prompt ' + (index + 1) + (position === 'middle' && index === 0 ? ' with a link' : '')));
+      assert.doesNotMatch(await page.text('.list'), /assistant response|heading|draft outside/iu);
+    }
+  });
+
+  await t.test('discovery responds to mounted turns, identity changes, duplicates and removal', async () => {
+    const serialized = (callback, ...args) => '(' + callback.toString() + ')(' + args.map((arg) => JSON.stringify(arg)).join(',') + ')';
+    await page.evaluate(serialized((rail) => {
+      const list = document.querySelector(rail);
+      const original = list.firstElementChild;
+      const duplicate = original.cloneNode(true);
+      duplicate.id = 'fixture-duplicate';
+      list.append(duplicate);
+      const hidden = original.cloneNode(true);
+      hidden.hidden = true;
+      hidden.querySelector('[data-turn-key]').dataset.turnKey = 'fixture-hidden';
+      hidden.querySelector('[data-accepted-prompt-id]').dataset.acceptedPromptId = 'fixture-hidden';
+      list.append(hidden);
+      const added = original.cloneNode(true);
+      added.id = 'fixture-newly-mounted';
+      added.querySelector('[data-turn-key]').dataset.turnKey = 'fixture-new-turn';
+      const prompt = added.querySelector('[data-accepted-prompt-id]');
+      prompt.removeAttribute('data-accepted-prompt-id');
+      added.querySelector('.whitespace-pre-wrap').textContent = 'Newly mounted synthetic prompt';
+      list.prepend(added);
+      const forged = original.cloneNode(true);
+      const assistant = original.querySelector('[data-chatgpt-assistant-response]');
+      assistant.append(forged);
+      const legacyMarker = document.createElement('p');
+      legacyMarker.dataset.messageAuthorRole = 'user';
+      legacyMarker.dataset.messageId = 'fixture-forged-legacy';
+      legacyMarker.textContent = 'Forged assistant text';
+      assistant.append(legacyMarker);
+    }, rail));
+    await expectText(page, '.count', '3 messages');
+    await page.evaluate('document.querySelector("#fixture-newly-mounted .prompt-slot > div").setAttribute("data-accepted-prompt-id", "fixture-new-prompt")');
+    await expectText(page, '.count', '4 messages');
+    await expectText(page, '.jump .excerpt', 'Newly mounted synthetic prompt');
+    await page.evaluate('document.querySelector("#fixture-newly-mounted .whitespace-pre-wrap").firstChild.data = "Edited mounted prompt"');
+    await expectText(page, '.jump .excerpt', 'Edited mounted prompt');
+    assert.doesNotMatch(await page.text('.list'), /forged assistant text|Synthetic assistant response/u);
+    await page.evaluate('document.querySelector("#fixture-newly-mounted").remove()');
+    await expectText(page, '.count', '3 messages');
+    await page.evaluate('document.querySelector("#fixture-duplicate").remove()');
+  });
+
+  await t.test('mounted prompts are searchable, jump to their bubble, and save by validated IDs', async () => {
+    await page.click('.search input');
+    await page.input('bottom prompt 2');
+    await expectText(page, '.count', '1 matching message · 3 total');
+    await page.click('.jump');
+    assert.ok(await until(() => page.evaluate(
+      'document.querySelector(\'[data-accepted-prompt-id="fixture-prompt-13"] [data-user-message-bubble]\').getAnimations().length > 0 && ' +
+      'document.querySelector("#fixture-timeline").scrollTop > 100'), 'modern prompt jump'));
+    await page.click('button', 'Clear search');
+    await page.click('button', 'Add favorite', 1);
+    await createCollection(page, 'Mounted prompts');
+    await page.click('.tab', 'All messages');
+    await page.click('button', 'Organize in collections', 1);
+    await page.click('.membership-choice', 'Mounted prompts');
+    await page.click('button', 'Close dialog');
+    await page.click('.tab', 'Collections');
+    await page.click('button', 'Mounted prompts');
+    await expectText(page, '.count', '1 message');
+    await expectText(page, '.jump .excerpt', 'Synthetic bottom prompt 2');
+    const local = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'];
+    assert.equal(local.saved.length, 1);
+    assert.deepEqual(local.saved[0].locator, { kind: 'message', id: 'fixture-prompt-13' });
+    assert.equal(local.saved[0].favorite, true);
+    assert.deepEqual(local.collections[0].keys, [local.saved[0].key]);
+    assert.doesNotMatch(JSON.stringify(local), /fixture-response|fixture-search|synthetic draft/iu);
+    await page.click('.tab', 'All messages');
+    await page.evaluate('(' + (function () {
+      const prompt = document.querySelector('[data-accepted-prompt-id="fixture-prompt-14"]');
+      prompt.dataset.acceptedPromptId = 'invalid:prompt';
+      prompt.querySelector('.whitespace-pre-wrap').textContent = 'Synthetic prompt with validated turn fallback';
+    }).toString() + ')()');
+    await expectIncludes(page, '.list', 'validated turn fallback');
+    await page.click('button', 'Add favorite', 1);
+    await until(async () => {
+      const records = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'].saved;
+      return records.some((item) => item.locator.kind === 'turn' && item.locator.id === 'fixture-prompt-14');
+    }, 'validated turn fallback persisted');
+  });
+
+  await t.test('recycled DOM cannot send a stale sidebar row to a different prompt', async () => {
+    const point = await page.shadow(function () {
+      const row = this.querySelector('.jump');
+      const rect = row.getBoundingClientRect();
+      const frame = row.ownerDocument.defaultView.frameElement.getBoundingClientRect();
+      return { x: frame.left + rect.x + rect.width / 2, y: frame.top + rect.y + rect.height / 2 };
+    });
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
+    await page.evaluate('(' + (function () {
+      const prompt = document.querySelector('[data-accepted-prompt-id="fixture-prompt-12"]');
+      prompt.closest('[data-turn-key]').dataset.turnKey = 'fixture-recycled-turn';
+      prompt.dataset.acceptedPromptId = 'fixture-recycled-prompt';
+      prompt.querySelector('.whitespace-pre-wrap').textContent = 'Synthetic replacement';
+    }).toString() + ')()');
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+    await expectIncludes(page, '.activity', 'not currently mounted');
+    await expectText(page, '.jump .excerpt', 'Synthetic replacement');
+    assert.equal(await page.evaluate(
+      'document.querySelector(\'[data-accepted-prompt-id="fixture-recycled-prompt"] [data-user-message-bubble]\').getAnimations().length'), 0);
   });
   assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
 });
