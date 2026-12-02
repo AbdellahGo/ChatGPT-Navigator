@@ -1,0 +1,579 @@
+import { appendHighlighted, findMatches, searchKey } from '../content/search';
+import { TEXTLESS, type IndexedMessage } from '../content/message-index';
+import { COLLECTION_NAME_LIMIT, collectionName, preview, type Conversation } from '../security/validation';
+import { emptyState, type Collection, type Mutation, type SavedMessage, type SaveInput, type State } from '../storage/model';
+import { button, icon, node } from './elements';
+
+declare const __SIDEBAR_CSS__: string;
+
+type Tab = 'all' | 'favorites' | 'collections';
+interface Row {
+  key: string;
+  live?: IndexedMessage;
+  saved?: SavedMessage;
+}
+interface Actions {
+  close: () => void;
+  refresh: () => void;
+  top: () => void;
+  jump: (message: IndexedMessage) => void;
+  open: (message: SavedMessage) => void;
+  write: (mutation: Mutation) => Promise<boolean>;
+}
+
+export class Sidebar {
+  readonly host = node('div');
+  private readonly root = this.host.attachShadow({ mode: 'closed' });
+  private readonly shell = node('div', 'shell');
+  private readonly panel = node('section', 'panel');
+  private readonly list = node('div', 'list');
+  private readonly count = node('output', 'count');
+  private readonly status = node('div', 'activity');
+  private readonly search = node('input');
+  private readonly searchBox = node('div', 'search');
+  private readonly searchClear: HTMLButtonElement;
+  private readonly launcher: HTMLButtonElement;
+  private readonly resize = node('div', 'resize');
+  private readonly dialog = node('dialog', 'dialog');
+  private readonly tabs = new Map<Tab, HTMLButtonElement>();
+  private readonly rowElements = new Map<string, HTMLElement>();
+  private readonly expanded = new Set<string>();
+  private readonly searchCache = new WeakMap<IndexedMessage, string>();
+  private tab: Tab = 'all';
+  private activeCollection: string | undefined;
+  private currentOnly = false;
+  private state = emptyState();
+  private chat: Conversation | undefined;
+  private page = true;
+  private messages: IndexedMessage[] = [];
+  private liveByKey = new Map<string, IndexedMessage>();
+  private active: string | undefined;
+  private notice = '';
+  private width = 360;
+  private collapsed = false;
+
+  constructor(private readonly actions: Actions, signal: AbortSignal) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(__SIDEBAR_CSS__);
+    this.root.adoptedStyleSheets = [sheet];
+    this.panel.setAttribute('aria-label', 'ChatGPT Navigator');
+    this.panel.id = 'navigator-panel';
+    this.status.setAttribute('role', 'status');
+    this.status.setAttribute('aria-live', 'polite');
+    this.count.setAttribute('aria-live', 'polite');
+
+    const brand = node('div', 'brand');
+    const badge = node('span', 'brand-icon');
+    badge.append(icon('brand'));
+    brand.append(badge, node('h2', '', 'ChatGPT Navigator'));
+    const controls = node('div', 'actions');
+    controls.append(
+      button('Collapse navigator', () => this.setCollapsed(true), { icon: 'collapse', iconOnly: true }),
+      button('Close navigator', actions.close, { icon: 'close', iconOnly: true }),
+    );
+    const header = node('header', 'header');
+    header.append(brand, controls);
+
+    this.search.type = 'search';
+    this.search.placeholder = 'Search messages';
+    this.search.autocomplete = 'off';
+    this.search.spellcheck = false;
+    this.search.maxLength = 500;
+    this.search.dir = 'auto';
+    this.search.setAttribute('aria-label', 'Search messages');
+    this.search.addEventListener('input', () => this.render());
+    this.search.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && this.search.value) {
+        event.stopPropagation();
+        this.clearSearch();
+      }
+    });
+    this.searchClear = button('Clear search', () => this.clearSearch(), { icon: 'close', iconOnly: true });
+    this.searchBox.append(icon('search'), this.search, this.searchClear);
+
+    const tabs = node('nav', 'tabs');
+    tabs.setAttribute('aria-label', 'Navigator views');
+    const tabLabels: [Tab, string][] = [['all', 'All messages'], ['favorites', 'Favorites'], ['collections', 'Collections']];
+    for (const [tab, title] of tabLabels) {
+      const control = button(title, () => {
+        this.tab = tab;
+        this.activeCollection = undefined;
+        this.list.scrollTop = 0;
+        this.render();
+      }, { className: 'tab' });
+      this.tabs.set(tab, control);
+      tabs.append(control);
+    }
+
+    const toolbar = node('div', 'toolbar');
+    const tools = node('div', 'actions');
+    tools.append(
+      button('Refresh message index', actions.refresh, { icon: 'refresh', iconOnly: true }),
+      button('Scroll to top of conversation', actions.top, { icon: 'top', iconOnly: true }),
+    );
+    toolbar.append(this.count, tools);
+    const footer = node('footer', 'footer');
+    footer.append(
+      this.status,
+      button('Local data settings', () => this.settings(), { icon: 'shield', iconOnly: true }),
+    );
+    this.resize.tabIndex = 0;
+    this.resize.setAttribute('role', 'separator');
+    this.resize.setAttribute('aria-label', 'Resize navigator');
+    this.resize.setAttribute('aria-orientation', 'vertical');
+    this.resize.setAttribute('aria-valuemin', '280');
+    this.resize.setAttribute('aria-valuemax', '450');
+    this.resize.addEventListener('pointerdown', (event) => this.startResize(event));
+    this.resize.addEventListener('keydown', (event) => {
+      if (!event.isTrusted || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const width = event.key === 'Home' ? 280 : event.key === 'End' ? 450 :
+        this.width + (event.key === 'ArrowLeft' ? 12 : -12);
+      this.setWidth(width);
+      void actions.write({ action: 'preferences', width: this.width });
+    });
+    this.launcher = button('Expand ChatGPT Navigator', () => this.setCollapsed(false),
+      { icon: 'brand', iconOnly: true, className: 'launcher' });
+    this.launcher.setAttribute('aria-controls', this.panel.id);
+    this.panel.append(this.resize, header, this.searchBox, tabs, toolbar, this.list, footer);
+    this.shell.append(this.panel, this.launcher, this.dialog);
+    this.root.append(this.shell);
+    for (const type of ['click', 'pointerdown', 'keydown']) {
+      this.shell.addEventListener(type, (event) => event.stopPropagation());
+    }
+    signal.addEventListener('abort', () => {
+      if (this.dialog.open) this.dialog.close();
+      this.host.remove();
+    }, { once: true });
+    this.setWidth(this.width);
+    this.render();
+    document.body.append(this.host);
+  }
+
+  updateState(state: State): void {
+    this.state = state;
+    this.setWidth(state.preferences.width);
+    this.collapsed = state.preferences.collapsed;
+    this.render();
+  }
+
+  updateIndex(chat: Conversation | undefined, messages: IndexedMessage[], page: boolean): void {
+    if (this.chat?.url !== chat?.url || this.page !== page) {
+      this.expanded.clear();
+      this.active = undefined;
+      this.search.value = '';
+      this.list.scrollTop = 0;
+      if (this.dialog.open) this.dialog.close();
+    }
+    this.chat = chat;
+    this.messages = messages;
+    this.liveByKey = new Map(messages.map((message) => [message.key, message]));
+    this.page = page;
+    this.render();
+  }
+
+  setTheme(theme: string): void {
+    this.shell.dataset.theme = theme;
+  }
+
+  setStatus(message: string): void {
+    this.notice = message;
+    this.renderStatus();
+  }
+
+  setActive(key: string | undefined): void {
+    if (this.active === key) return;
+    if (this.active) this.rowElements.get(this.active)?.removeAttribute('aria-current');
+    this.active = key;
+    if (key) this.rowElements.get(key)?.setAttribute('aria-current', 'location');
+  }
+
+  reveal(): void {
+    if (this.collapsed) {
+      this.setCollapsed(false);
+      return;
+    }
+    this.search.focus();
+  }
+
+  private clearSearch(): void {
+    this.search.value = '';
+    this.render();
+    this.search.focus();
+  }
+
+  private setCollapsed(value: boolean): void {
+    this.collapsed = value;
+    this.render();
+    if (value) this.launcher.focus();
+    else this.search.focus();
+    void this.actions.write({ action: 'preferences', collapsed: value });
+  }
+
+  private setWidth(width: number): void {
+    this.width = Math.max(280, Math.min(450, Math.round(width)));
+    this.shell.style.setProperty('--width', this.width + 'px');
+    this.resize.setAttribute('aria-valuenow', String(this.width));
+  }
+
+  private startResize(event: PointerEvent): void {
+    if (!event.isTrusted || event.button !== 0) return;
+    event.preventDefault();
+    this.resize.focus({ preventScroll: true });
+    const start = event.clientX;
+    const initial = this.width;
+    this.resize.setPointerCapture(event.pointerId);
+    const move = (next: PointerEvent) => this.setWidth(initial + start - next.clientX);
+    const stop = () => {
+      this.resize.removeEventListener('pointermove', move);
+      void this.actions.write({ action: 'preferences', width: this.width });
+    };
+    this.resize.addEventListener('pointermove', move);
+    this.resize.addEventListener('lostpointercapture', stop, { once: true });
+  }
+
+  private render(): void {
+    this.panel.hidden = this.collapsed;
+    this.launcher.hidden = !this.collapsed;
+    this.launcher.setAttribute('aria-expanded', String(!this.collapsed));
+    if (this.collapsed) return;
+    this.searchClear.hidden = !this.search.value;
+    for (const [tab, element] of this.tabs) element.setAttribute('aria-pressed', String(tab === this.tab));
+    const collection = this.state.collections.find((item) => item.id === this.activeCollection);
+    this.searchBox.hidden = this.tab === 'collections' && !collection;
+    const focus = (this.root.activeElement as HTMLElement | null)?.dataset.focus;
+    const scroll = this.list.scrollTop;
+    this.list.replaceChildren();
+    this.rowElements.clear();
+    const needle = searchKey(this.search.value.trim());
+    const savedByKey = new Map(this.state.saved.map((entry) => [entry.key, entry]));
+    if (this.tab === 'all') {
+      const rows = this.messages.map((live) => ({ key: live.key, live, saved: savedByKey.get(live.key) }));
+      this.showRows(rows, needle, this.page ? 'Scroll through the conversation or refresh to discover messages.'
+        : 'Go to a ChatGPT conversation to index messages.');
+    } else if (this.tab === 'favorites') {
+      this.renderFavorites(needle);
+    } else if (collection) {
+      this.renderCollection(collection, savedByKey, needle);
+    } else {
+      this.renderCollections();
+    }
+    this.list.scrollTop = scroll;
+    if (focus) {
+      const replacement = [...this.list.querySelectorAll<HTMLElement>('[data-focus]')]
+        .find((element) => element.dataset.focus === focus);
+      (replacement ?? this.tabs.get(this.tab))?.focus({ preventScroll: true });
+    }
+    this.renderStatus();
+  }
+
+  private renderStatus(): void {
+    this.status.textContent = this.notice || (this.page
+      ? 'Only rendered messages are indexed. Scroll the chat to reveal older messages.'
+      : 'Open a ChatGPT conversation to index messages.');
+  }
+
+  private renderFavorites(needle: string): void {
+    const filters = node('div', 'section-tools');
+    const filter = button('Current conversation only', () => {
+      this.currentOnly = !this.currentOnly;
+      this.render();
+    }, { className: 'filter', focus: 'current-only' });
+    filter.setAttribute('aria-pressed', String(this.currentOnly));
+    filters.append(filter);
+    this.list.append(filters);
+    const items = this.state.saved.filter((item) => item.favorite).sort((a, b) => b.createdAt - a.createdAt);
+    const current = items.filter((item) => item.conversationId === this.chat?.id).map((item) => this.savedRow(item));
+    const previous = this.currentOnly ? [] :
+      items.filter((item) => item.conversationId !== this.chat?.id).map((item) => this.savedRow(item));
+    const here = this.filtered(current, needle);
+    const elsewhere = this.filtered(previous, needle);
+    this.count.textContent = this.label(here.length + elsewhere.length, needle, 'favorite');
+    if (here.length) this.list.append(node('h3', 'section-label', 'This conversation'));
+    this.appendRows(here, needle);
+    if (elsewhere.length) this.list.append(node('h3', 'section-label', 'Other conversations'));
+    this.appendRows(elsewhere, needle);
+    if (!here.length && !elsewhere.length) {
+      this.empty(needle ? 'No matching favorites' : 'No favorites here',
+        needle ? 'Try another search.' : 'Star a message to save it for later.');
+    }
+  }
+
+  private renderCollections(): void {
+    this.count.textContent = this.label(this.state.collections.length, '', 'collection');
+    this.list.append(this.section(button('New collection', () => this.editCollection(), { icon: 'plus', focus: 'create' })));
+    if (!this.state.collections.length) {
+      this.empty('No collections yet', 'Create a collection to group messages you want to revisit.');
+      return;
+    }
+    for (const item of this.state.collections) {
+      const entry = node('div', 'collection');
+      const open = button(item.name, () => {
+        this.activeCollection = item.id;
+        this.list.scrollTop = 0;
+        this.render();
+        this.list.querySelector<HTMLElement>('.collection-back')?.focus();
+      }, { icon: 'folder', className: 'collection-name', focus: 'collection-' + item.id });
+      open.dir = 'auto';
+      entry.append(
+        open, node('span', 'pill', String(item.keys.length)),
+        button('Rename ' + item.name, () => this.editCollection(item), { icon: 'edit', iconOnly: true }),
+        button('Delete ' + item.name, () => this.deleteCollection(item), { icon: 'trash', iconOnly: true }),
+      );
+      this.list.append(entry);
+    }
+  }
+
+  private renderCollection(collection: Collection, saved: Map<string, SavedMessage>, needle: string): void {
+    const heading = node('div', 'collection-heading');
+    const title = node('h3', '', collection.name);
+    title.dir = 'auto';
+    heading.append(
+      button('Back to collections', () => {
+        this.activeCollection = undefined;
+        this.render();
+        this.list.querySelector<HTMLElement>('.collection-name')?.focus();
+      }, { icon: 'back', iconOnly: true, className: 'icon-button collection-back', focus: 'collection-back' }),
+      title,
+      button('Rename collection', () => this.editCollection(collection), { icon: 'edit', iconOnly: true }),
+      button('Delete collection', () => this.deleteCollection(collection), { icon: 'trash', iconOnly: true }),
+    );
+    this.list.append(heading);
+    const rows = collection.keys.flatMap((key) => {
+      const item = saved.get(key);
+      return item ? [this.savedRow(item)] : [];
+    });
+    this.showRows(rows, needle, 'Use the folder button on a message to add it here.');
+  }
+
+  private savedRow(saved: SavedMessage): Row {
+    const live = this.liveByKey.get(saved.key);
+    return { key: saved.key, saved, ...(live && { live }) };
+  }
+
+  private showRows(rows: Array<{ key: string; live?: IndexedMessage | undefined; saved?: SavedMessage | undefined }>,
+    needle: string, empty: string): void {
+    const clean = rows.map(({ key, live, saved }): Row => ({ key, ...(live && { live }), ...(saved && { saved }) }));
+    const filtered = this.filtered(clean, needle);
+    this.count.textContent = this.label(filtered.length, needle, 'message') + (needle ? ' · ' + clean.length + ' total' : '');
+    if (filtered.length) this.appendRows(filtered, needle);
+    else this.empty(needle ? 'No matching messages' : 'No messages to show', needle ? 'Try another search.' : empty);
+  }
+
+  private label(count: number, needle: string, noun: string): string {
+    return count + (needle ? ' matching ' : ' ') + noun + (count === 1 ? '' : 's');
+  }
+
+  private filtered(rows: Row[], needle: string): Row[] {
+    if (!needle) return rows;
+    return rows.filter((row) => {
+      if (!row.live) return searchKey(row.saved?.preview || TEXTLESS).includes(needle);
+      let folded = this.searchCache.get(row.live);
+      if (folded === undefined) {
+        folded = searchKey(row.live.text || TEXTLESS);
+        this.searchCache.set(row.live, folded);
+      }
+      return folded.includes(needle);
+    });
+  }
+
+  private appendRows(rows: Row[], needle: string): void {
+    if (!rows.length) return;
+    const list = node('ol', 'messages');
+    for (const item of rows) list.append(this.renderRow(item, needle));
+    this.list.append(list);
+  }
+
+  private renderRow(item: Row, needle: string): HTMLLIElement {
+    const { live, saved, key } = item;
+    const wrapper = node('li', 'row');
+    this.rowElements.set(key, wrapper);
+    if (key === this.active) wrapper.setAttribute('aria-current', 'location');
+    const text = (live ? live.text : saved?.preview) || TEXTLESS;
+    const pinned = this.expanded.has(key);
+    const shortened = preview(text);
+    const long = !!live && (shortened !== text || text.length > 180);
+    let shown = pinned ? text : shortened;
+    if (!pinned && needle && !searchKey(shown).includes(needle)) {
+      const match = findMatches(text, needle)[0];
+      if (match) {
+        const [start, end] = match;
+        const before = Array.from(text.slice(Math.max(0, start - 65), start)).slice(-45).join('');
+        const after = Array.from(text.slice(end, end + 100)).slice(0, 65).join('');
+        shown = (start > before.length ? '…' : '') + before + text.slice(start, end) + after +
+          (end + after.length < text.length ? '…' : '');
+      }
+    }
+
+    const jump = button('', () => {
+      if (live) this.actions.jump(live);
+      else if (saved) this.actions.open(saved);
+    }, { className: 'jump', focus: key + '-jump' });
+    const ordinal = node('span', 'ordinal', live ? String(live.ordinal) : '•');
+    if (!live) ordinal.setAttribute('aria-hidden', 'true');
+    const body = node('span', 'row-body');
+    const excerpt = node('span', 'excerpt');
+    excerpt.dir = 'auto';
+    appendHighlighted(excerpt, shown, needle);
+    body.append(excerpt);
+    if (!live && saved) {
+      const other = saved.conversationId !== this.chat?.id;
+      body.append(node('span', 'row-meta', other ? 'Open conversation' : 'Not currently visible'));
+      if (other) body.lastElementChild?.prepend(icon('external'));
+    }
+    jump.append(ordinal, body);
+    const controls = node('div', 'row-actions');
+    const input = this.input(live);
+    const star = button(saved?.favorite ? 'Remove favorite' : 'Add favorite', () => {
+      void this.actions.write({ action: 'favorite', key, value: !saved?.favorite, ...(input && { entry: input }) });
+    }, { icon: 'star', iconOnly: true, focus: key + '-star' });
+    star.setAttribute('aria-pressed', String(!!saved?.favorite));
+    const folder = button('Organize in collections', () => this.membership(item),
+      { icon: 'folder', iconOnly: true, focus: key + '-folder' });
+    const canSave = !!input || !!saved;
+    for (const control of [star, folder]) {
+      control.disabled = !canSave;
+      if (!canSave) control.title = this.chat ? 'This message has no reliable saved locator' : 'Wait for ChatGPT to assign a conversation URL';
+    }
+    controls.append(star, folder);
+    if (this.tab === 'collections' && this.activeCollection) {
+      const id = this.activeCollection;
+      controls.append(button('Remove from this collection', () => {
+        void this.actions.write({ action: 'membership', key, id, value: false });
+      }, { icon: 'close', iconOnly: true, focus: key + '-remove' }));
+    }
+    wrapper.append(jump, controls);
+    if (long) {
+      const toggle = button(pinned ? 'Show less' : 'Show full message', () => {
+        if (pinned) this.expanded.delete(key);
+        else this.expanded.add(key);
+        this.render();
+      }, { icon: 'down', className: 'expand', focus: key + '-expand' });
+      toggle.setAttribute('aria-expanded', String(pinned));
+      wrapper.append(toggle);
+    }
+    return wrapper;
+  }
+
+  private input(live: IndexedMessage | undefined): SaveInput | undefined {
+    if (live?.locator && this.chat) return { url: this.chat.url, locator: live.locator, preview: preview(live.text) };
+  }
+
+  private section(...children: HTMLElement[]): HTMLDivElement {
+    const section = node('div', 'section-tools');
+    section.append(...children);
+    return section;
+  }
+
+  private empty(title: string, detail: string): void {
+    const empty = node('div', 'empty');
+    empty.append(icon(this.tab === 'collections' ? 'folder' : this.tab === 'favorites' ? 'star' : 'search'),
+      node('h3', '', title), node('p', '', detail));
+    this.list.append(empty);
+  }
+
+  private showDialog(title: string, ...content: HTMLElement[]): void {
+    const header = node('div', 'dialog-header');
+    const heading = node('h3', '', title);
+    heading.id = 'navigator-dialog-heading';
+    header.append(heading, button('Close dialog', () => this.dialog.close(), { icon: 'close', iconOnly: true }));
+    this.dialog.setAttribute('aria-labelledby', heading.id);
+    this.dialog.replaceChildren(header, ...content);
+    if (!this.dialog.open) this.dialog.showModal();
+  }
+
+  private editCollection(collection?: Collection): void {
+    const form = node('form', 'dialog-form');
+    const label = node('label', '', 'Collection name');
+    const input = node('input', 'field');
+    input.type = 'text';
+    input.dir = 'auto';
+    input.required = true;
+    input.maxLength = COLLECTION_NAME_LIMIT;
+    input.value = collection?.name ?? '';
+    label.append(input);
+    const submit = node('button', 'button primary', collection ? 'Save name' : 'Create collection');
+    submit.type = 'submit';
+    form.append(label, submit);
+    form.addEventListener('submit', (event) => {
+      event.preventDefault();
+      if (!event.isTrusted) return;
+      const name = collectionName(input.value);
+      if (!name) {
+        input.setCustomValidity('Enter a collection name.');
+        input.reportValidity();
+        return;
+      }
+      submit.disabled = true;
+      const mutation: Mutation = collection ? { action: 'rename', name, id: collection.id } : { action: 'create', name };
+      void this.actions.write(mutation).then((success) => {
+        if (success) this.dialog.close();
+        submit.disabled = false;
+      });
+    });
+    input.addEventListener('input', () => input.setCustomValidity(''));
+    this.showDialog(collection ? 'Rename collection' : 'New collection', form);
+    input.focus();
+    input.select();
+  }
+
+  private deleteCollection(collection: Collection): void {
+    const description = node('p', '', 'Delete “' + collection.name + '” and remove its message memberships? Favorites are kept.');
+    description.dir = 'auto';
+    this.confirm('Delete collection', description, 'Delete collection', { action: 'delete', id: collection.id });
+  }
+
+  private membership(item: Row): void {
+    const input = this.input(item.live);
+    const fields = node('div', 'membership');
+    if (!this.state.collections.length) {
+      fields.append(node('p', '', 'Create a collection before adding a message.'),
+        button('New collection', () => this.editCollection(), { icon: 'plus' }));
+    }
+    for (const collection of this.state.collections) {
+      const label = node('label', 'membership-choice');
+      const checkbox = node('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = collection.keys.includes(item.key);
+      const name = node('span', '', collection.name);
+      name.dir = 'auto';
+      checkbox.addEventListener('change', (event) => {
+        if (!event.isTrusted) return;
+        const value = checkbox.checked;
+        checkbox.disabled = true;
+        void this.actions.write({ action: 'membership', key: item.key, id: collection.id, value, ...(input && { entry: input }) })
+          .then((success) => {
+            if (!success) checkbox.checked = !value;
+            checkbox.disabled = false;
+          });
+      });
+      label.append(checkbox, icon('folder'), name);
+      fields.append(label);
+    }
+    this.showDialog('Collections for this message', fields);
+  }
+
+  private settings(): void {
+    const detail = node('p', '', 'Favorites, collections, and display preferences are saved in this Chrome profile. Chrome does not encrypt extension storage by default.');
+    const reset = button('Delete all saved data', () => {
+      this.confirm('Delete all saved data',
+        node('p', '', 'Remove all Navigator favorites, collections, and preferences from this profile? Your ChatGPT conversations will stay intact.'),
+        'Delete all saved data', { action: 'reset' });
+    }, { icon: 'trash', className: 'button danger' });
+    this.showDialog('Local data', detail, this.section(reset));
+  }
+
+  private confirm(title: string, detail: HTMLElement, label: string, mutation: Mutation): void {
+    const cancel = button('Cancel', () => this.dialog.close());
+    const remove = button(label, () => {
+      remove.disabled = true;
+      void this.actions.write(mutation).then((success) => {
+        if (success) this.dialog.close();
+        remove.disabled = false;
+      });
+    }, { className: 'button danger' });
+    this.showDialog(title, detail, this.section(cancel, remove));
+    cancel.focus();
+  }
+}
+

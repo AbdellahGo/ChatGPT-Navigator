@@ -1,0 +1,22 @@
+import { isChatPage, isMessageKey, record } from './validation';
+import { parseMutation, type Mutation } from '../storage/model';
+
+export const CHANNEL = 'chatgpt-navigator.v1';
+export type Request = { action: 'read' } | { action: 'pending' } | { action: 'open'; key: string } | Mutation;
+
+export function parseRequest(value: unknown): Request | undefined {
+  if (!record(value) || value.channel !== CHANNEL) return;
+  if (value.action === 'read' || value.action === 'pending') return { action: value.action };
+  if (value.action === 'open' && isMessageKey(value.key)) return { action: value.action, key: value.key };
+  return parseMutation(value);
+}
+
+export function isEligibleSender(sender: ExtensionSender, extensionId: string): sender is ExtensionSender & {
+  tab: ExtensionTab & { id: number }; documentId: string; url: string;
+} {
+  return sender.id === extensionId && Number.isInteger(sender.tab?.id) && sender.frameId === 0 &&
+    typeof sender.documentId === 'string' && typeof sender.url === 'string' && isChatPage(sender.url) &&
+    sender.origin === 'https://chatgpt.com' &&
+    (sender.documentLifecycle === undefined || sender.documentLifecycle === 'active');
+}
+
