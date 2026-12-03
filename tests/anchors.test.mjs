@@ -135,7 +135,7 @@ test('release versions match without permissions or dependencies changing', () =
   const data = (file) => JSON.parse(readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
   const manifest = data('dist/manifest.json');
   assert.equal(manifest.version, '1.1.2');
-  assert.match(manifest.version_name, /Phase 1.*pending live acceptance/u);
+  assert.match(manifest.version_name, /Phases 2 and 3.*pending live acceptance/u);
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage']);
   assert.equal(data('package.json').version, manifest.version);
   assert.equal(data('package-lock.json').packages[''].version, manifest.version);

@@ -19,12 +19,16 @@ const fixtureA = fixture('conversation-a');
 const fixtureB = fixture('conversation-b');
 const modernView = (position) => 'https://chatgpt.com/c/synthetic-modern?window=' + position;
 const modernPositions = ['top', 'middle', 'bottom'];
+const VIRTUAL = 'https://chatgpt.com/c/synthetic-virtual';
+const VIRTUAL_NEXT = 'https://chatgpt.com/c/synthetic-next-virtual';
 const fixtures = new Map([
   [A, fixtureA], [B, fixtureB], [EMPTY, '<!doctype html><title>Empty synthetic route</title><p>No main element</p>'],
   [OUTSIDE, fixtureA],
   [ANCHOR, fixture('anchor-conversation')],
   [COMPAT, fixture('chatgpt-compat')],
   ...modernPositions.map((position) => [modernView(position), fixture('modern-' + position + '-synthetic')]),
+  [VIRTUAL, fixture('modern-virtual-synthetic')],
+  [VIRTUAL_NEXT, fixture('modern-virtual-synthetic')],
 ]);
 
 async function load(browser) {
@@ -364,8 +368,12 @@ test('Phase 1 modern DOM compatibility in unpacked Chrome', { timeout: 50000 }, 
     await expectText(page, '.jump .excerpt', 'Edited mounted prompt');
     assert.doesNotMatch(await page.text('.list'), /forged assistant text|Synthetic assistant response/u);
     await page.evaluate('document.querySelector("#fixture-newly-mounted").remove()');
-    await expectText(page, '.count', '3 messages');
+    await expectText(page, '.count', '4 messages');
+    await expectIncludes(page, '.list', 'Not currently mounted');
     await page.evaluate('document.querySelector("#fixture-duplicate").remove()');
+    await page.navigate(modernView('bottom'));
+    await page.trigger(id);
+    await expectText(page, '.count', '3 messages');
   });
 
   await t.test('mounted prompts are searchable, jump to their bubble, and save by validated IDs', async () => {
@@ -423,7 +431,7 @@ test('Phase 1 modern DOM compatibility in unpacked Chrome', { timeout: 50000 }, 
     }).toString() + ')()');
     await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
     await expectIncludes(page, '.activity', 'not currently mounted');
-    await expectText(page, '.jump .excerpt', 'Synthetic replacement');
+    await expectIncludes(page, '.list', 'Synthetic replacement');
     assert.equal(await page.evaluate(
       'document.querySelector(\'[data-accepted-prompt-id="fixture-recycled-prompt"] [data-user-message-bubble]\').getAnimations().length'), 0);
   });
@@ -701,6 +709,293 @@ async function keyPress(page, key, keyCode, options = {}) {
   });
   await page.send('Input.dispatchKeyEvent', { type: 'keyUp', key, windowsVirtualKeyCode: keyCode, modifiers });
 }
+
+const virtualKey = (number) => 'fixture-prompt-' + (((number - 1) * 7) % 17);
+const promptLabel = (number) => 'Fixture prompt ' + String(number).padStart(2, '0');
+const virtualTarget = (number, selector = '[data-user-message-bubble]') =>
+  '[data-turn-key="' + virtualKey(number) + '"] ' + selector;
+
+async function installVirtualizer(page, initial = 1) {
+  await page.evaluate('(' + (function (initial) {
+    const root = document.querySelector('[data-rail-chat-transcript]');
+    const scroller = document.getElementById('scroller');
+    const template = document.getElementById('fixture-turn-template').content.firstElementChild;
+    const mounted = new Map();
+    const pool = [];
+    const state = { recycled: 0, visited: [], removed: 0 };
+    const heights = Array.from({ length: 14 }, (_, index) => 460 + index % 4 * 39);
+    const ids = heights.map((_, index) => 'fixture-prompt-' + (index * 7 % 17));
+    const text = (index) => 'Fixture prompt ' + String(index + 1).padStart(2, '0');
+    const offset = (index) => heights.slice(0, index).reduce((sum, height) => sum + height, 0);
+    let timer;
+    let expanded = false;
+    let branch = -1;
+    let prefix = '';
+    function render() {
+      const start = scroller.scrollTop - 140;
+      const end = scroller.scrollTop + scroller.clientHeight + 140;
+      if (!expanded && scroller.scrollTop > 800 && scroller.scrollTop < 2300) {
+        expanded = true;
+        heights[5] += 260;
+      }
+      root.style.height = offset(heights.length) + 'px';
+      const visible = heights.flatMap((height, index) => {
+        const top = offset(index);
+        return top < end && top + height > start ? [index] : [];
+      });
+      for (const [index, node] of mounted) {
+        if (visible.includes(index)) continue;
+        node.remove();
+        mounted.delete(index);
+        state.removed += 1;
+        pool.push(node);
+      }
+      for (const index of visible) {
+        let node = mounted.get(index);
+        if (!node) {
+          node = pool.pop();
+          if (node) state.recycled += 1;
+          else node = template.cloneNode(true);
+          mounted.set(index, node);
+        }
+        node.style.top = offset(index) + 'px';
+        node.style.height = heights[index] + 'px';
+        const key = (prefix ? 'other-' : '') + ids[index];
+        const response = 'answer-' + key + (index === branch ? '-branch' : '');
+        node.querySelector('[data-turn-key]').dataset.turnKey = key;
+        node.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey = 'search-' + key;
+        node.querySelector('[data-accepted-prompt-id]').dataset.acceptedPromptId = key + (index === branch ? '-branch' : '');
+        const prompt = node.querySelector('.whitespace-pre-wrap');
+        const expected = prefix + (index === branch ? 'Replacement branch prompt' : text(index));
+        if (prompt.textContent !== expected) prompt.textContent = expected;
+        node.querySelector('[data-chatgpt-assistant-response]').dataset.chatgptSearchMessageIds = 'alternative-' + key + ' ' + response;
+        node.querySelector('[data-chatgpt-selection-message-id]').dataset.chatgptSelectionMessageId = response;
+        node.querySelector('[data-dil-message-id]').dataset.dilMessageId = response;
+        if (!state.visited.includes(index)) state.visited.push(index);
+      }
+      for (const index of visible) {
+        const node = mounted.get(index);
+        const next = root.children[visible.indexOf(index)];
+        if (next !== node) root.insertBefore(node, next ?? null);
+      }
+    }
+    function schedule() {
+      clearTimeout(timer);
+      timer = setTimeout(render, 75);
+    }
+    scroller.addEventListener('scroll', schedule, { passive: true });
+    window.fixtureVirtual = {
+      state,
+      go: (number) => { scroller.scrollTop = offset(number - 1) + 35; schedule(); },
+      branch: (number) => { branch = number - 1; render(); },
+      next: (url) => {
+        history.pushState({}, '', url);
+        setTimeout(() => { prefix = 'Other '; scroller.scrollTop = 0; render(); }, 110);
+      },
+    };
+    root.style.height = offset(heights.length) + 'px';
+    window.fixtureVirtual.go(initial);
+  }).toString() + ')(' + initial + ')');
+}
+
+async function goVirtual(page, number) {
+  await page.evaluate('window.fixtureVirtual.go(' + number + ')');
+  await until(() => page.evaluate('!!document.querySelector(' + JSON.stringify(virtualTarget(number)) + ')'),
+    'mount virtual prompt ' + number);
+}
+
+test('Phases 2 and 3 with a recycling ChatGPT timeline', { timeout: 95000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  let browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const page = await Page.create(browser, fixtures, requests);
+  await page.navigate(VIRTUAL);
+  await installVirtualizer(page, 14);
+  await goVirtual(page, 14);
+  await page.trigger(id);
+  const mountedPrompts = (view = page) => view.evaluate('document.querySelectorAll("[data-user-message-bubble]").length');
+  const rows = (view = page) => view.shadow(function () {
+    return [...this.querySelectorAll('.jump .excerpt')].map((element) => element.textContent.trim());
+  });
+
+  await t.test('bottom-first manual scroll retains earlier observations without crawling', async () => {
+    await expectIncludes(page, '.list', promptLabel(14));
+    const origin = await page.evaluate('scroller.scrollTop');
+    await delay(240);
+    assert.equal(await page.evaluate('scroller.scrollTop'), origin);
+    await goVirtual(page, 7);
+    await expectIncludes(page, '.list', promptLabel(7));
+    assert.ok((await rows()).includes(promptLabel(14)));
+    assert.ok((await rows()).indexOf(promptLabel(7)) < (await rows()).indexOf(promptLabel(14)));
+    assert.ok((await rows()).length > await mountedPrompts());
+    await expectIncludes(page, '.list', 'Not currently mounted');
+    assert.ok(await page.evaluate('fixtureVirtual.state.recycled > 0 && fixtureVirtual.state.removed > 0'));
+    const discovered = (await rows()).length;
+    await page.evaluate('window.fixtureDetached = [...document.querySelector("[data-rail-chat-transcript]").children]; document.querySelector("[data-rail-chat-transcript]").replaceChildren();');
+    await expectIncludes(page, '.activity', '0 mounted');
+    assert.equal((await rows()).length, discovered);
+    await page.evaluate('document.querySelector("[data-rail-chat-transcript]").append(...fixtureDetached)');
+    await until(async () => !(await page.text('.activity')).includes('0 mounted'), 'virtualized shell remount');
+  });
+
+  await t.test('cancel retains partial coverage, a full scan discovers all prompts and restores position', async () => {
+    const readingOffset = () => page.evaluate('document.querySelector(' + JSON.stringify(virtualTarget(7)) +
+      ').getBoundingClientRect().top - scroller.getBoundingClientRect().top');
+    const origin = await readingOffset();
+    await page.click('button', 'Scan full conversation');
+    await expectIncludes(page, '.activity', 'Scanning');
+    await page.click('button', 'Cancel scan');
+    await expectIncludes(page, '.activity', 'Scan cancelled');
+    assert.ok(Math.abs((await readingOffset()) - origin) < 6);
+    await expectIncludes(page, '.list', promptLabel(1));
+    await expectIncludes(page, '.list', promptLabel(14));
+    await page.click('button', 'Scan full conversation');
+    await until(async () => (await page.text('.activity'))?.includes('Traversal reached the end'), 'completed virtual traversal', 14000);
+    await expectText(page, '.count', '14 messages');
+    assert.deepEqual(await rows(), Array.from({ length: 14 }, (_, index) => promptLabel(index + 1)));
+    assert.equal(await page.evaluate('fixtureVirtual.state.visited.length'), 14);
+    assert.ok(Math.abs((await readingOffset()) - origin) < 6);
+    assert.deepEqual(await withWorker(browser, id, 'chrome.storage.local.get(null)'), {});
+  });
+
+  await t.test('search and bookmarks include unmounted prompts and jumps verify remounted identity', async () => {
+    await page.click('.search input');
+    await page.input(promptLabel(1));
+    await expectText(page, '.count', '1 matching message · 14 total');
+    await expectIncludes(page, '.list', 'Not currently mounted');
+    await page.click('.jump');
+    await expectJump(page, virtualTarget(1), false);
+    assert.ok(await page.evaluate('scroller.scrollTop < 200'));
+    await page.click('button', 'Clear search');
+    await createCollection(page, 'Virtual work');
+    await page.click('.tab', 'All messages');
+    await page.click('.search input');
+    await page.input(promptLabel(14));
+    await expectText(page, '.count', '1 matching message · 14 total');
+    await page.click('button', 'Add favorite');
+    await page.click('button', 'Organize in collections');
+    await page.click('.membership-choice', 'Virtual work');
+    await page.click('button', 'Close dialog');
+    await page.click('button', 'Clear search');
+    const state = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'];
+    assert.equal(state.saved.length, 1);
+    assert.equal(state.saved[0].locator.id, virtualKey(14));
+    assert.equal(state.saved[0].favorite, true);
+    assert.deepEqual(state.collections[0].keys, [state.saved[0].key]);
+  });
+
+  await t.test('modern DIL ownership, hover targets and range selection survive the editor iframe', async () => {
+    await goVirtual(page, 8);
+    await page.click('.tab', 'Anchors');
+    const heading = virtualTarget(8, '[data-d-component="title"]');
+    await page.click('button', 'Select anchor');
+    await clickPage(page, heading, true);
+    await until(() => page.surface(function () {
+      const outline = this.querySelector('.anchor-outline');
+      return !outline.hidden && outline.getBoundingClientRect().height > 10;
+    }), 'modern hover outline');
+    await clickPage(page, heading);
+    await expectText(page, '.anchor-kind', 'Heading');
+    await page.input('Modern heading');
+    await page.click('.dialog button', 'Save anchor');
+    await expectIncludes(page, '.list', 'Modern heading');
+    await saveAnchor(page, virtualTarget(8, '[data-d-component="text"] code'), 'Paragraph', 'Modern DIL paragraph');
+    await saveAnchor(page, virtualTarget(8, 'td'), 'Table', 'Modern DIL table');
+    await saveAnchor(page, virtualTarget(8, '[data-d-component="svg"] rect'), 'Diagram', 'Modern DIL diagram');
+    await saveAnchor(page, virtualTarget(8, '[data-d-component="card"] div'), 'Content block', 'Modern DIL card', '', 'Virtual work');
+    await saveAnchor(page, virtualTarget(8, 'pre'), 'Code block', 'Modern block code');
+    await page.click('button', 'Select anchor');
+    const strong = virtualTarget(8, '[data-d-component="text"] strong');
+    const points = await page.evaluate('(' + (function (selector) {
+      const item = document.querySelector(selector);
+      item.scrollIntoView({ block: 'center', behavior: 'instant' });
+      const rect = item.getBoundingClientRect();
+      return { from: rect.left + 0.1, to: rect.right - 0.1, y: rect.top + rect.height / 2 };
+    }).toString() + ')(' + JSON.stringify(strong) + ')');
+    await page.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: points.from, y: points.y, button: 'left', buttons: 1, clickCount: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: points.to, y: points.y, button: 'left', buttons: 1 });
+    await page.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: points.to, y: points.y, button: 'left', clickCount: 1 });
+    await until(() => page.evaluate('getSelection().toString().includes("exact")'), 'real text selection');
+    await page.click('button', 'Use selected text');
+    await expectText(page, '.anchor-kind', 'Paragraph · Text range');
+    await page.input('Modern exact range');
+    await page.click('.dialog button', 'Save anchor');
+    await expectText(page, '.count', '7 anchors');
+    await page.click('.tab', 'Collections');
+    await page.click('button', 'Virtual work');
+    await expectText(page, '.count', '2 items');
+    const state = (await withWorker(browser, id, 'chrome.storage.local.get("navigator.v1")'))['navigator.v1'];
+    assert.equal(state.anchors.length, 7);
+    assert.ok(state.anchors.every((anchor) => anchor.locator.owner.messageId === 'answer-' + virtualKey(8)));
+    assert.ok(state.anchors.every((anchor) => anchor.locator.owner.turnId === virtualKey(8)));
+    assert.doesNotMatch(JSON.stringify(state), /alternative-|fixture table cell|an exact phrase/u);
+  });
+
+  await t.test('remounted target highlights exactly, then a proven branch replacement and SPA switch isolate data', async () => {
+    await goVirtual(page, 1);
+    const table = virtualTarget(8, '[data-d-component="table"]');
+    assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(table) + ')'), false);
+    await page.click('.tab', 'Anchors');
+    await anchorJump(page, 'Modern DIL table');
+    await expectJump(page, table, false);
+    await goVirtual(page, 1);
+    await page.click('.tab', 'All messages');
+    await page.evaluate('fixtureVirtual.branch(2)');
+    await expectIncludes(page, '.list', 'Replacement branch prompt');
+    assert.ok(!(await rows()).includes(promptLabel(2)));
+    await expectText(page, '.count', '14 messages');
+    await page.click('button', 'Scan full conversation');
+    await expectIncludes(page, '.activity', 'Scanning');
+    await page.evaluate('fixtureVirtual.next(' + JSON.stringify(VIRTUAL_NEXT) + ')');
+    await expectIncludes(page, '.list', 'Other Fixture prompt');
+    assert.ok((await rows()).every((row) => row.startsWith('Other ')));
+    assert.ok((await rows()).length <= await mountedPrompts());
+    await page.evaluate('fixtureVirtual.go(8)');
+    await expectIncludes(page, '.list', 'Other Fixture prompt 08');
+    const beforeClose = await page.evaluate('scroller.scrollTop');
+    await page.click('button', 'Scan full conversation');
+    await expectIncludes(page, '.activity', 'Scanning');
+    await page.click('button', 'Close navigator');
+    assert.deepEqual(await page.roots(), []);
+    await delay(240);
+    assert.ok(Math.abs((await page.evaluate('scroller.scrollTop')) - beforeClose) < 6);
+  });
+
+  await t.test('saved prompts and precise modern anchors remount after a Chrome restart', async () => {
+    await browser.close();
+    browser = new Browser(profile);
+    await browser.send('Browser.getVersion');
+    assert.equal(await load(browser), id);
+    const reopened = await Page.create(browser, fixtures, requests);
+    await reopened.navigate(VIRTUAL);
+    await installVirtualizer(reopened);
+    await goVirtual(reopened, 1);
+    await reopened.trigger(id);
+    await expectIncludes(reopened, '.list', promptLabel(1));
+    assert.ok(!(await rows(reopened)).includes(promptLabel(14)));
+    await reopened.click('.tab', 'Favorites');
+    await expectText(reopened, '.count', '1 favorite');
+    await reopened.click('.jump');
+    await expectJump(reopened, virtualTarget(14), false);
+    await goVirtual(reopened, 1);
+    await reopened.click('.tab', 'Anchors');
+    await expectText(reopened, '.count', '7 anchors');
+    await anchorJump(reopened, 'Modern exact range');
+    await until(() => reopened.surface(function () {
+      return !this.querySelector('.range-outline').hidden;
+    }), 'restored modern text-range highlight', 9500);
+    assert.ok(await reopened.evaluate('!!document.querySelector(' + JSON.stringify(virtualTarget(8)) + ')'));
+  });
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
 
 async function expectField(page, selector, expected) {
   let actual;

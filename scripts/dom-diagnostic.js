@@ -53,10 +53,19 @@
     return { candidates: candidates.length, rejection_flags: reasons, marker_counts: ids, geometric_target_estimate: geometricTargets };
   };
   const active = document.activeElement;
+  const componentCounts = Object.fromEntries(['text','title','table','svg','image','card','code'].map((type) =>
+    [type, queries('[data-chatgpt-assistant-response] [data-d-component="' + type + '"]').filter(visible).length]));
   return {
     main_roots: mains.length,
     shell_markers: Object.fromEntries(Object.entries(markers).map(([name, selector]) => [name, count(selector)])),
     role_shapes: Object.fromEntries(roles.map((role) => [role, tally(role)])),
+    modern_anchor_shapes: {
+      component_counts: componentCounts,
+      selection_id_markers: count('[data-chatgpt-assistant-response] [data-chatgpt-selection-message-id]'),
+      dil_id_markers: count('[data-chatgpt-assistant-response] [data-dil-message-id]'),
+      responses_with_multiple_search_tokens: queries('[data-chatgpt-assistant-response][data-chatgpt-search-message-ids]')
+        .filter((element) => (element.getAttribute('data-chatgpt-search-message-ids') ?? '').trim().split(/\s+/u).length > 1).length,
+    },
     top_document_has_focus: document.hasFocus(),
     top_document_focus: active?.matches('[data-chatgpt-navigator]') ? 'navigator' :
       active?.closest(markers.composer) ? 'native_composer' : 'other',

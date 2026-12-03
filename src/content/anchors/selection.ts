@@ -15,6 +15,7 @@ interface SelectionActions {
 export class AnchorSelection {
   private session: AbortController | undefined;
   private current: AnchorCandidate | undefined;
+  private text: { range: Range; item: AnchorCandidate } | undefined;
   private frame = 0;
 
   constructor(private readonly actions: SelectionActions) {}
@@ -23,6 +24,11 @@ export class AnchorSelection {
     if (this.session || !this.actions.area()) return;
     this.session = new AbortController();
     const options = { capture: true, signal: this.session.signal };
+    document.addEventListener('selectionchange', () => this.rememberText(), options);
+    window.addEventListener('pointerdown', (event) => {
+      if (event.isTrusted && event.target instanceof Node && this.actions.area()?.contains(event.target)) this.text = undefined;
+    }, options);
+    window.addEventListener('pointerup', () => this.rememberText(), options);
     window.addEventListener('pointermove', (event) => {
       if (!event.isTrusted || event.target === this.actions.sidebar) return;
       this.current = anchorCandidate(event.target, this.actions.area());
@@ -65,6 +71,7 @@ export class AnchorSelection {
     this.session.abort();
     this.session = undefined;
     this.current = undefined;
+    this.text = undefined;
     if (this.frame) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.actions.outline();
@@ -90,22 +97,29 @@ export class AnchorSelection {
 
   useText(): void {
     if (!this.session) return;
+    this.rememberText();
+    const text = this.text;
+    if (!text || !text.range.startContainer.isConnected || !text.range.endContainer.isConnected) {
+      this.actions.notice('Unsupported text range. Select text within one eligible block, then choose Use selected text.');
+      return;
+    }
+    this.choose(text.item, text.range);
+  }
+
+  private rememberText(): void {
     const selection = document.getSelection();
     const range = selection?.rangeCount === 1 && !selection.isCollapsed ? selection.getRangeAt(0) : undefined;
     const parent = range?.startContainer.parentElement;
     const item = parent && anchorCandidate(parent, this.actions.area());
-    if (!range || !item || !item.element.contains(range.endContainer)) {
-      this.actions.notice('Unsupported text range. Select text within one eligible block, then choose Use selected text.');
-      return;
-    }
-    this.choose(item, range);
+    if (range) this.text = item && item.element.contains(range.endContainer) ? { range: range.cloneRange(), item } : undefined;
   }
 
   private choose(item: AnchorCandidate, range?: Range): void {
     const area = this.actions.area();
     if (!area || !this.session) return;
     const fresh = anchorCandidate(item.element, area);
-    if (!fresh) {
+    if (!fresh || fresh.scope.owner.messageId !== item.scope.owner.messageId ||
+        fresh.scope.owner.turnId !== item.scope.owner.turnId || fresh.scope.owner.role !== item.scope.owner.role) {
       this.actions.notice(anchorProblem(area, item.element));
       return;
     }

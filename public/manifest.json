@@ -3,7 +3,7 @@
   "minimum_chrome_version": "106",
   "name": "ChatGPT Navigator",
   "version": "1.1.2",
-  "version_name": "1.1.2 Phase 1 - pending live acceptance",
+  "version_name": "1.1.2 Phases 2 and 3 - pending live acceptance",
   "description": "Search your ChatGPT messages and save precise anchors in conversations locally.",
   "permissions": ["activeTab", "scripting", "storage"],
   "background": { "service_worker": "background.js" },

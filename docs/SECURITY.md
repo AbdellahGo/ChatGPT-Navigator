@@ -1,4 +1,4 @@
-# Security and privacy review for 1.1.2 Phase 1
+# Security and privacy review for 1.1.2
 
 ## Activation and permissions
 
@@ -26,7 +26,7 @@ Authentication and account data, cookies, site storage, private endpoints, uploa
 | --- | --- |
 | Chrome local | Saved prompts keep their existing IDs, previews, flags and timestamps. Anchors store a canonical conversation URL and ID, response or turn IDs, versioned semantic locator, short fingerprints, optional text offsets, user-supplied name and description, and creation time. Collections and display preferences share the same local record. |
 | Chrome session | Top-frame document grants and short-lived saved-jump keys with their destination and expiry. Chrome clears the session store when the browser restarts. |
-| Content memory | Current rendered prompt index, search and view state, selection and saved-jump targets, and temporary fingerprint input scoped to selected or matching elements. |
+| Content memory | The current conversation’s discovered prompt texts, stable IDs, ordering and position estimates, and mounted element references. Search and view state, range captures, and fingerprint input also stay transient. Switching conversations or closing Navigator clears them. |
 
 Chrome extension local storage is unencrypted by default. Other people with access to the profile or its backups may be able to read it. Fingerprints are noncryptographic and serve as locator checks. Saved anchor records contain fingerprints and metadata. The hashing input and response text stay in memory during the operation. [Chrome Storage API](https://developer.chrome.com/docs/extensions/reference/api/storage)
 
@@ -34,13 +34,13 @@ Schema 2 keeps the original **navigator.v1** storage key. The parser normalizes 
 
 ## Network and messaging boundaries
 
-The packaged runtime has no network client or remote runtime assets. It uses bundled CSS, system fonts, bundled icons, and Chrome APIs. The extension-page CSP limits scripts and images to bundled assets, denies connections, and blocks plugins, base changes, forms, and framing. The one operation that can cause network activity is when you explicitly open a saved ChatGPT conversation in Chrome.
+The packaged runtime has no network client or remote runtime assets. It uses bundled CSS, system fonts, bundled icons, and Chrome APIs. The extension-page CSP limits scripts and images to bundled assets, denies connections, and blocks plugins, base changes, forms, and framing. Explicit navigation can load a ChatGPT conversation. During an explicit scan or remount, normal scrolling can cause ChatGPT to load content through its own site. The extension uses DOM and scrolling APIs for these operations.
 
 The worker accepts internal messages only when the extension identity, top frame, active document lifecycle, ChatGPT origin and route, and session grant match. Mutation payloads are normalized, typed, and checked for expected lengths and IDs. The manifest exposes neither external messaging nor web-accessible resources. The host page has no page-to-extension message bridge. Saved content, search marks, and names are built from text nodes and fixed DOM elements. The closed Shadow DOM limits access to sidebar internals. Privileged UI controls act on trusted browser events.
 
 Navigator's editors use the initial blank document of an iframe with no URL or packaged resource. The closed outer shadow root contains the frame and outlines. A second closed shadow root contains the controls. The sandbox allows same-origin DOM construction from the already activated isolated world and native form events. Scripts in the frame are disabled. Navigator cancels form submission and validates operations through its existing worker. Ordinary host window and document keyboard handlers are outside the frame's event path. This separation addresses event dispatch. ChatGPT still controls the containing page and can alter its layout.
 
-The raw DOM snapshots are git-ignored and outside the build inputs. Phase 1 uses the accepted-prompt and enclosing turn markers for modern user messages. Assistant response subtrees remain outside ordinary indexing. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
+The raw DOM snapshots are git-ignored and outside the build inputs. The modern user index uses accepted-prompt and turn markers. Scan and remount are bounded and user-triggered. Assistant text is outside ordinary indexing. The modern anchor path processes assistant content only for explicit selection and target verification. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
 
 ## Audit results
 
@@ -64,7 +64,7 @@ The raw DOM snapshots are git-ignored and outside the build inputs. Phase 1 uses
 
 ## Tests performed and outstanding verification
 
-The 1.1.1 baseline passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 browser scenarios. Phase 1 passed strict TypeScript, the production build, 15 unit and artifact tests, and 23 Chrome browser scenarios. The modern fixtures are sanitized synthetic markup. All browser checks use disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
+The 1.1.1 baseline passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 browser scenarios. Phase 1 passed 15 unit and artifact tests and 23 Chrome browser scenarios. The Phases 2 and 3 build passed strict TypeScript, the production build, 15 unit and artifact tests, and 29 Chrome browser scenarios. The modern fixtures are sanitized synthetic markup. The recycling fixture verifies that scanning alone creates no local storage record, and that exact saved targets can be found after restart. All browser checks use disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
 
-Live authenticated ChatGPT, older Chrome versions, screen-reader behavior, and independent security testing were outside the performed checks. Builds used the installed TypeScript 5.9.3 compiler.
+The user verified Phase 1 on authenticated ChatGPT. Live acceptance of the two new phases, older Chrome versions, screen-reader behavior, and independent security testing remain outside this run. Builds used the installed TypeScript 5.9.3 compiler.
 

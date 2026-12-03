@@ -25,6 +25,8 @@ interface Actions {
   close: () => void;
   refresh: () => void;
   top: () => void;
+  scan: () => void;
+  cancelScan: () => void;
   jump: (message: IndexedMessage) => void;
   open: (item: SavedMessage | SavedAnchor) => void;
   write: (mutation: Mutation) => Promise<boolean>;
@@ -63,6 +65,7 @@ export class Sidebar {
   private currentOnly = false;
   private anchorsHereOnly = false;
   private anchorMode = false;
+  private scanning = false;
   private anchorQuery = '';
   private messageQuery = '';
   private state = emptyState();
@@ -267,6 +270,13 @@ export class Sidebar {
     this.renderStatus();
   }
 
+  setScanning(scanning: boolean): void {
+    if (this.scanning === scanning) return;
+    this.scanning = scanning;
+    this.render();
+    if (this.tab === 'all') this.list.querySelector<HTMLElement>('[data-focus="scan-conversation"]')?.focus({ preventScroll: true });
+  }
+
   setContext(message: string): void {
     this.context = message;
     this.renderStatus();
@@ -368,6 +378,10 @@ export class Sidebar {
     const needle = searchKey(this.search.value.trim());
     const savedByKey = new Map(this.state.saved.map((entry) => [entry.key, entry]));
     if (this.tab === 'all') {
+      const scan = this.scanning
+        ? button('Cancel scan', this.actions.cancelScan, { icon: 'close', focus: 'scan-conversation' })
+        : button('Scan full conversation', this.actions.scan, { icon: 'search', className: 'button primary', focus: 'scan-conversation' });
+      this.list.append(this.section(scan));
       const rows = this.messages.map((live) => ({ key: live.key, live, saved: savedByKey.get(live.key) }));
       this.showRows(rows, needle, this.page ? 'Scroll through the conversation or refresh to discover messages.'
         : 'Go to a ChatGPT conversation to index messages.');
@@ -639,7 +653,8 @@ export class Sidebar {
     excerpt.dir = 'auto';
     appendHighlighted(excerpt, shown, needle);
     body.append(excerpt);
-    if (!live && saved) {
+    if (live && !live.element) body.append(node('span', 'row-meta', 'Not currently mounted'));
+    else if (!live && saved) {
       const other = saved.conversationId !== this.chat?.id;
       body.append(node('span', 'row-meta', other ? 'Open conversation' : 'Not currently visible'));
       if (other) body.lastElementChild?.prepend(icon('external'));

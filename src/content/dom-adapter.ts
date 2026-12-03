@@ -11,6 +11,14 @@ const VIRTUAL_TURN = '[data-virtualized-turn]';
 const PROMPT = '[data-accepted-prompt-id]';
 const BUBBLE = '[data-user-message-bubble]';
 const ASSISTANT = '[data-chatgpt-assistant-response]';
+const SELECTION_ID = 'data-chatgpt-selection-message-id';
+const DIL_ID = 'data-dil-message-id';
+const ASSISTANT_OWNERS = ASSISTANT + ',' + BUBBLE;
+const DIL_VISUAL = '[data-d-component="svg"],[data-d-component="image"],[data-d-component="card"]';
+const DIL_TABLE = '[data-d-component="table"]';
+const DIL_TITLE = '[data-d-component="title"]';
+const DIL_TEXT = '[data-d-component="text"]:not(span,a,code)';
+const DIL_CODE = 'pre,[data-d-component="code"]:not(code,span,a):has(> code)';
 const SEARCH_TARGET = '[data-search-result-target]';
 const USER_MARKERS = BUBBLE + ',' + USER;
 const TEXT = ['[data-message-content]', '.user-message-bubble-color .whitespace-pre-wrap', '.whitespace-pre-wrap', '.user-message-bubble-color'];
@@ -37,12 +45,13 @@ const WRITING = '.writing-block,[data-testid*="writing-block"],[data-testid*="wr
 const VISUAL = 'figure,[role="figure"],[role="img"],[data-testid*="diagram"],[data-testid*="chart"],[data-testid*="image-container"],div:has(> svg[role="img"]:only-child),div:has(> svg[aria-label]:only-child)';
 const MEDIA = 'img,picture,canvas,iframe,object,embed';
 const TEXT_BLOCKS = 'p,blockquote,[data-message-content],.user-message-bubble-color .whitespace-pre-wrap,section[aria-label]';
-const ANCHOR_NODES = [HEADINGS, TABLES, LISTS, WRITING, VISUAL, MEDIA, TEXT_BLOCKS, 'pre'].join(',');
+const ANCHOR_NODES = [HEADINGS, TABLES, LISTS, WRITING, VISUAL, MEDIA, TEXT_BLOCKS,
+  DIL_VISUAL, DIL_TABLE, DIL_TITLE, DIL_TEXT, DIL_CODE].join(',');
 const ANCHOR_CONTROLS = [
   HIDDEN, 'button,[role="button"],input,textarea,select,form,[contenteditable="true"],[role="textbox"]',
   'nav,[role="menu"],[role="menuitem"],[role="dialog"],[role="toolbar"],.sr-only', ATTACHMENTS,
 ].join(',');
-const TEXT_BOUNDARY = [HEADINGS, 'p,pre,li,dt,dd,td,th,[role="cell"],blockquote'].join(',');
+const TEXT_BOUNDARY = [HEADINGS, DIL_TITLE, DIL_TEXT, 'p,pre,li,dt,dd,td,th,[role="cell"],blockquote,br'].join(',');
 
 export interface RenderedMessage {
   element: HTMLElement;
@@ -292,7 +301,8 @@ export function theme(document: Document): 'light' | 'dark' {
 export function scrollContainer(start: HTMLElement | null): HTMLElement | null {
   if (!start) return null;
   const view = start.ownerDocument.defaultView;
-  const known = start.closest<HTMLElement>(SCROLL_HOST);
+  const known = start.closest<HTMLElement>('[data-app-action-timeline-scroll]') ??
+    start.closest<HTMLElement>('.thread-scroll-container');
   if (known && rendered(known) && /^(auto|scroll|overlay)$/u.test(view?.getComputedStyle(known).overflowY ?? '')) return known;
   let candidate: HTMLElement | null = null;
   for (let element: HTMLElement | null = start; element && element !== start.ownerDocument.body; element = element.parentElement) {
@@ -303,6 +313,20 @@ export function scrollContainer(start: HTMLElement | null): HTMLElement | null {
   const viewport = start.ownerDocument.scrollingElement as HTMLElement | null;
   if (viewport && viewport.scrollHeight > viewport.clientHeight + 1) return viewport;
   return candidate ?? viewport;
+}
+
+export function virtualizedTimeline(area: HTMLElement | null): HTMLElement | null {
+  if (!area || (!area.closest(MODERN_RAIL) && !area.querySelector(MODERN_RAIL + ',' + VIRTUAL_TURN))) return null;
+  return scrollContainer(area);
+}
+
+export function visibleTurnInViewport(area: HTMLElement, scroller: HTMLElement): boolean {
+  const top = scroller === area.ownerDocument.scrollingElement ? 0
+    : scroller.getBoundingClientRect().top + scroller.clientTop;
+  return [...area.querySelectorAll<HTMLElement>(VIRTUAL_TURN)].some((turn) => {
+    const box = turn.getClientRects().length ? turn.getBoundingClientRect() : selectionRange(turn)?.getBoundingClientRect();
+    return !!box && box.bottom > top && box.top < top + scroller.clientHeight;
+  });
 }
 
 export function topInset(document: Document, scroller: HTMLElement): number {
@@ -331,6 +355,8 @@ export interface AnchorCandidate {
 }
 
 function anchorScope(hit: Element, area: HTMLElement): AnchorScope | undefined {
+  const modern = hit.closest<HTMLElement>(ASSISTANT_OWNERS);
+  if (modern) return modernAnchorScope(modern, hit, area);
   const author = hit.closest<HTMLElement>(ROLE);
   const hitTurn = hit.closest<HTMLElement>(TURN);
   const turn = author ? author.closest<HTMLElement>(TURN) : hitTurn;
@@ -346,6 +372,33 @@ function anchorScope(hit: Element, area: HTMLElement): AnchorScope | undefined {
   return { root, owner: { role, ...(messageId && { messageId }), ...(turnId && { turnId }) } };
 }
 
+function modernAnchorScope(root: HTMLElement, hit: Element, area: HTMLElement): AnchorScope | undefined {
+  const turn = root.closest<HTMLElement>(MODERN_TURN);
+  const turnId = identifier(turn, 'data-turn-key');
+  if (!turn || !turnId || !area.contains(turn) || hit.closest(MODERN_TURN) !== turn ||
+      root.parentElement?.closest(ASSISTANT_OWNERS) || root.closest(OUTSIDE_CHAT) ||
+      root.closest(ANCHOR_CONTROLS) || !renderedScope(root)) return;
+  if (root.matches(BUBBLE)) {
+    const prompt = root.closest<HTMLElement>(PROMPT);
+    if (!prompt || !turn.contains(prompt) || root.getAttribute('data-user-message-has-prompt') === 'false') return;
+    const messageId = identifier(prompt, 'data-accepted-prompt-id');
+    return { root, owner: { role: 'user', turnId, ...(messageId && { messageId }) } };
+  }
+  const ids = new Set<string>();
+  const identity = '[' + SELECTION_ID + '],[' + DIL_ID + ']';
+  for (const node of [root, ...root.querySelectorAll<HTMLElement>(identity)]) {
+    if (node.closest(ASSISTANT_OWNERS) !== root || node.closest(MODERN_TURN) !== turn || !renderedScope(node)) continue;
+    for (const attribute of [SELECTION_ID, DIL_ID]) {
+      const id = identifier(node, attribute);
+      if (id) ids.add(id);
+    }
+  }
+  const search = (root.getAttribute('data-chatgpt-search-message-ids') ?? '').trim().split(/\s+/u);
+  const messageId = ids.size === 1 ? [...ids][0] : ids.size === 0 && search.length === 1 ? search[0] : undefined;
+  if (!isIdentifier(messageId)) return;
+  return { root, owner: { role: 'assistant', messageId, turnId } };
+}
+
 function renderedScope(root: HTMLElement): boolean {
   const view = root.ownerDocument.defaultView;
   for (let box: HTMLElement | null = root; box; box = box.parentElement) {
@@ -359,6 +412,21 @@ function renderedScope(root: HTMLElement): boolean {
 export function findAnchorScope(
   area: HTMLElement, owner: AnchorOwner,
 ): AnchorScope | 'ambiguous' | undefined {
+  const modernSelector = owner.role === 'assistant' ? ASSISTANT : BUBBLE;
+  const modernRoot = owner.turnId
+    ? [...area.querySelectorAll<HTMLElement>(MODERN_TURN + '[data-turn-key="' + CSS.escape(owner.turnId) + '"]')]
+    : [area];
+  const modern = new Map<HTMLElement, AnchorScope>();
+  for (const parent of modernRoot) {
+    for (const node of parent.querySelectorAll<HTMLElement>(modernSelector)) {
+      const scope = modernAnchorScope(node, node, area);
+      if (scope && (!owner.turnId || scope.owner.turnId === owner.turnId) &&
+          (!owner.messageId || scope.owner.messageId === owner.messageId)) modern.set(scope.root, scope);
+    }
+  }
+  if (modern.size > 1) return 'ambiguous';
+  if (modern.size === 1) return [...modern.values()][0];
+
   function byId(marker: string, attribute: string, id: string | undefined): AnchorScope[] {
     if (!isIdentifier(id)) return [];
     const scopes = new Map<HTMLElement, AnchorScope>();
@@ -406,6 +474,18 @@ export function anchorCandidate(hit: EventTarget | null, area: HTMLElement | nul
   if (!area || !(hit instanceof Element) || !area.contains(hit) || hit.closest(ANCHOR_CONTROLS)) return;
   const scope = anchorScope(hit, area);
   if (!scope) return;
+  if (scope.root.matches(ASSISTANT)) {
+    let dil = inScope(hit, DIL_VISUAL + ',' + DIL_TABLE, scope);
+    for (let parent = dil?.parentElement; parent && scope.root.contains(parent); parent = parent.parentElement) {
+      if (parent.matches(DIL_VISUAL + ',' + DIL_TABLE)) dil = parent;
+    }
+    if (dil && rendered(dil)) {
+      const type = dil.matches(DIL_TABLE) ? 'table'
+        : dil.matches('[data-d-component="svg"]') || !!dil.querySelector('[data-d-component="svg"]') ? 'diagram'
+          : dil.matches('[data-d-component="image"]') ? 'image' : 'block';
+      return { element: dil, scope, type };
+    }
+  }
   let visual = inScope(hit, VISUAL, scope);
   let parent = visual?.parentElement;
   while (parent && scope.root.contains(parent)) {
@@ -414,8 +494,8 @@ export function anchorCandidate(hit: EventTarget | null, area: HTMLElement | nul
     parent = parent.parentElement;
   }
   const semantic: [string, AnchorType][] = [
-    ['pre', 'code'], [TABLES, 'table'], [HEADINGS, 'heading'], [LISTS, 'list'],
-    ['p', 'paragraph'], [WRITING, 'writing'], [TEXT_BLOCKS, 'block'],
+    [DIL_CODE, 'code'], [TABLES, 'table'], [HEADINGS + ',' + DIL_TITLE, 'heading'], [LISTS, 'list'],
+    ['p,' + DIL_TEXT, 'paragraph'], [WRITING, 'writing'], [TEXT_BLOCKS + ',' + BUBBLE, 'block'],
   ];
   const component = visual ?? inScope(hit, MEDIA, scope);
   if (component && rendered(component)) return { element: component, scope, type: visualType(component) };
@@ -447,23 +527,24 @@ export function anchorProblem(area: HTMLElement | null, hit?: EventTarget | null
   if (!area) return 'No conversation root was detected.';
   if (hit instanceof Element && area.contains(hit)) {
     if (hit.closest(OUTSIDE_CHAT) || hit.closest(ANCHOR_CONTROLS)) return 'This interface control cannot be anchored.';
-    const owner = hit.closest<HTMLElement>(ROLE + ',' + TURN);
+    const owner = hit.closest<HTMLElement>(ROLE + ',' + TURN + ',' + ASSISTANT_OWNERS);
     if (!owner) return 'No eligible response contains this element.';
     if (!rendered(owner)) return 'The target is not currently rendered.';
     if (!anchorScope(hit, area)) return 'No stable message or turn identifier could be verified for this target.';
     if (hit.closest('iframe,object,embed')) return 'Embedded content is unsupported. Try its outer container with Next target.';
     return 'This element is not a supported anchor target.';
   }
-  const responses = [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN)]
+  const responses = [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN + ',' + ASSISTANT_OWNERS)]
     .filter((element) => rendered(element) && !element.closest(OUTSIDE_CHAT) &&
-      ['user', 'assistant'].includes(element.getAttribute('data-message-author-role') ?? element.getAttribute('data-turn') ?? ''));
+      (element.matches(ASSISTANT_OWNERS) ||
+        ['user', 'assistant'].includes(element.getAttribute('data-message-author-role') ?? element.getAttribute('data-turn') ?? '')));
   if (!responses.length) return 'No eligible response is currently rendered. Wait for the chat to load or scroll to the response.';
   if (!responses.some((element) => anchorScope(element, area))) return 'No stable message or turn identifier was found in the rendered responses.';
   return 'No supported element was found in the rendered responses.';
 }
 
 export function hasRenderedMessageMarker(area: HTMLElement): boolean {
-  return [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN)]
+  return [...area.querySelectorAll<HTMLElement>(ROLE + ',' + TURN + ',' + ASSISTANT_OWNERS)]
     .some((element) => rendered(element) && !element.closest(OUTSIDE_CHAT));
 }
 
@@ -516,18 +597,18 @@ export function anchorVisualEvidence(item: AnchorCandidate): string {
     if (label) labels.add(label);
   };
   for (const attribute of ['aria-label', 'title', 'alt']) add(element.getAttribute(attribute));
-  const labelNodes = 'figcaption,img[alt],canvas[aria-label],iframe[title],svg[aria-label],svg title,svg text';
+  const labelNodes = 'figcaption,img[alt],canvas[aria-label],iframe[title],svg[aria-label],svg title,svg text,' + DIL_TITLE;
   for (const child of element.querySelectorAll(labelNodes)) {
     if (labels.size >= 8) break;
     if (child.closest(ANCHOR_CONTROLS)) continue;
-    if (child.matches('figcaption') && child instanceof HTMLElement && rendered(child)) add(anchorText(child)?.text);
+    if (child.matches('figcaption,' + DIL_TITLE) && child instanceof HTMLElement && rendered(child)) add(anchorText(child)?.text);
     if (child.matches('svg title,svg text')) add(child.firstChild?.nodeValue);
     for (const attribute of ['aria-label', 'title', 'alt']) add(child.getAttribute(attribute));
   }
   if (labels.size) return [...labels].join('\n');
   // An opaque, unnamed component can still be located under an identifiable heading in the same response.
   let heading: HTMLElement | undefined;
-  for (const candidate of scope.root.querySelectorAll<HTMLElement>(HEADINGS)) {
+  for (const candidate of scope.root.querySelectorAll<HTMLElement>(HEADINGS + ',' + DIL_TITLE)) {
     if (!(candidate.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) break;
     if (!candidate.contains(element) && !element.contains(candidate) && rendered(candidate)) heading = candidate;
   }

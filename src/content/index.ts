@@ -5,12 +5,14 @@ import { Sidebar } from '../components/sidebar';
 import { changeSaved, openConversation, pendingMessage, savedState } from './client';
 import {
   anchorProblem, conversationArea, conversationLoading, hasRenderedMessageMarker, readConversation, theme, type RenderedMessage,
+  scrollContainer, selectionRange, virtualizedTimeline, visibleTurnInViewport,
 } from './dom-adapter';
-import { MessageIndex, resolveSaved, type IndexedMessage } from './message-index';
+import { MessageIndex, resolveSaved, type IndexedMessage, type MountedMessage } from './message-index';
 import { Navigation } from './navigation';
 import { observeConversation } from './observer';
 import { resolveAnchor } from './anchors/locator';
 import { AnchorSelection } from './anchors/selection';
+import { restoreReadingPosition, scanConversation, seekConversation, type ScrollSession, type TraversalResult } from './traversal';
 
 interface Instance {
   reveal(): void;
@@ -20,9 +22,15 @@ const slot = globalThis as typeof globalThis & { __chatGptNavigatorInstance?: In
 function sameIndex(a: IndexedMessage[], b: IndexedMessage[]): boolean {
   return a.length === b.length && a.every((message, index) => {
     const other = b[index];
-    return message.element === other?.element && message.key === other.key && message.text === other.text &&
+    return !!other && message.element === other.element && message.key === other.key && message.text === other.text &&
       message.turnId === other.turnId && message.messageId === other.messageId;
   });
+}
+
+interface Operation {
+  controller: AbortController;
+  scanning: boolean;
+  restoreBeforeClose?: () => void;
 }
 
 function start(): void {
@@ -36,6 +44,8 @@ function start(): void {
   let currentUrl = '';
   let chat: Conversation | undefined;
   let messages: IndexedMessage[] = [];
+  let mounted: MountedMessage[] = [];
+  let usesVirtualization = false;
   let lastRendered: RenderedMessage[] = [];
   let outgoing = new WeakMap<HTMLElement, RenderedMessage>();
   let outgoingBlocked = false;
@@ -44,32 +54,55 @@ function start(): void {
   let revision = 0;
   let routeVersion = 0;
   let notice = '';
+  let operation: Operation | undefined;
   const navigator = new Navigation((key) => panel.setActive(key), (rect) => panel.drawAnchorOutline(rect, true));
   const panel = new Sidebar({
-    close: () => life.abort(),
+    close: () => {
+      operation?.restoreBeforeClose?.();
+      life.abort();
+    },
     refresh: () => {
+      if (operation) return;
       clearNotice();
       if (selected) waitFor(selected);
       else scan();
       void refreshState();
     },
     top: () => {
+      if (operation) return;
       if (!navigator.top(conversationArea(document))) setNotice('The conversation scroll area is unavailable.');
     },
+    scan: () => { void beginScan(); },
+    cancelScan: () => {
+      if (operation?.scanning) operation.controller.abort();
+    },
     jump: (message) => {
+      if (operation) return;
       selection.stop();
       clearSelection();
       clearNotice();
-      const expectedConversation = chat?.url;
       scan();
-      // Re-resolve the row before jumping. A virtualized view can reuse a
-      // connected element for a different prompt before its observer fires.
-      const target = expectedConversation === chat?.url && messages.find((item) => item.key === message.key);
-      if (!target || !navigator.jump(target)) {
+      if (life.signal.aborted || message.conversationId !== (chat?.id ?? 'unsaved')) return;
+      const resolve = () => {
+        const target = mounted.find((item) => item.key === message.key && (message.locator || item.text === message.text));
+        if (!target || !navigator.jump(target)) return false;
+        clearNotice();
+        return true;
+      };
+      if (resolve()) return;
+      const scroller = virtualizedTimeline(anchorArea());
+      if (!scroller || (message.locator?.kind !== 'message' && message.locator?.kind !== 'turn')) {
         setNotice('That message is not currently mounted. Scroll until it appears, then select it again.');
+        return;
       }
+      const hint = messages.find((item) => item.key === message.key)?.position ?? message.position;
+      setNotice('That message is not currently mounted. Looking for its exact prompt.');
+      void runOperation(scroller, false, (session) => seekConversation(session, hint, resolve), () => {
+        setNotice('Message unavailable. Its exact identifier could not be found in the visited windows.');
+      });
     },
     open: (item) => {
+      if (operation) return;
       selection.stop();
       clearSelection();
       const here = 'favorite' in item ? item.conversationId === chat?.id : item.url === chat?.url;
@@ -83,6 +116,7 @@ function start(): void {
       }
     },
     startAnchors: () => {
+      if (operation) return;
       const area = anchorArea();
       if (!area) {
         setNotice(!conversationArea(document) ? 'No conversation root was detected.' :
@@ -108,6 +142,7 @@ function start(): void {
         if (!life.signal.aborted && current === revision) {
           panel.updateState(state);
           if (mutation.action === 'reset') {
+            endOperation();
             selection.stop();
             clearSelection();
             navigator.clearHighlight();
@@ -164,16 +199,135 @@ function start(): void {
     pendingTimer = undefined;
   }
 
+  function endOperation(): void {
+    const active = operation;
+    operation = undefined;
+    if (!active) return;
+    active.controller.abort();
+    if (active.scanning && !life.signal.aborted) panel.setScanning(false);
+  }
+
+  function beginScan(): Promise<void> | undefined {
+    if (operation || life.signal.aborted) return;
+    scan();
+    const area = conversationArea(document);
+    const scroller = scrollContainer(area);
+    if (!area || !scroller || !chat || outgoingBlocked) {
+      setNotice('Open a loaded conversation before starting a scan.');
+      return;
+    }
+    selection.stop();
+    clearSelection();
+    navigator.clearHighlight();
+    setNotice('Starting conversation scan…');
+    let gaps = false;
+    return runOperation(scroller, true, (session) => scanConversation(session, (progress) => {
+      const root = anchorArea();
+      if (root && virtualizedTimeline(root) && !visibleTurnInViewport(root, scroller)) gaps = true;
+      setNotice('Scanning · ' + messages.length + ' discovered · about ' + Math.round(progress * 100) + '% of current scroll range');
+    }), (result) => {
+      const summary = result === 'cancelled' ? 'Scan cancelled · partial coverage'
+        : result === 'end' && !gaps ? 'Traversal reached the end' : 'Scan stopped · partial coverage';
+      setNotice(summary + ' · ' + messages.length + ' prompts discovered');
+    });
+  }
+
+  async function runOperation(
+    scroller: HTMLElement, scanning: boolean,
+    work: (session: ScrollSession) => Promise<TraversalResult>,
+    done: (result: TraversalResult) => void,
+  ): Promise<void> {
+    if (operation) return;
+    const active: Operation = { controller: new AbortController(), scanning };
+    operation = active;
+    const route = routeVersion;
+    const url = chat?.url;
+    const current = () => operation === active && !life.signal.aborted && routeVersion === route &&
+      conversation(location.href)?.url === url && scroller.isConnected && scrollContainer(conversationArea(document)) === scroller;
+    const origin = scroller.scrollTop;
+    const topOf = (element: HTMLElement) => {
+      const originY = scroller === document.scrollingElement ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
+      return scroller.scrollTop + (selectionRange(element) ?? element).getBoundingClientRect().top - originY;
+    };
+    const nearest = mounted.filter((entry) => entry.messageId || entry.turnId)
+      .map((entry) => ({ key: entry.key, delta: origin - topOf(entry.element) }))
+      .sort((a, b) => Math.abs(a.delta) - Math.abs(b.delta))[0];
+    const exactTop = () => {
+      const entry = nearest && mounted.find((item) => item.key === nearest.key && item.element.isConnected);
+      return entry && nearest ? topOf(entry.element) + nearest.delta : undefined;
+    };
+    const hintTop = () => {
+      const hint = nearest && messages.find((item) => item.key === nearest.key)?.position;
+      return hint && nearest ? hint.top + nearest.delta : undefined;
+    };
+    active.restoreBeforeClose = () => {
+      if (!current()) return;
+      // Use the last verified observation for an immediate, best-effort return.
+      scroller.scrollTo({ top: hintTop() ?? origin, behavior: 'instant' });
+    };
+    if (scanning) panel.setScanning(true);
+    let result: TraversalResult = 'partial';
+    try {
+      result = await work({ scroller, signal: active.controller.signal, current, sample: scan });
+    } catch {
+      result = 'partial';
+    } finally {
+      if (current() && result !== 'found') {
+        await restoreReadingPosition(scroller, origin, current, () => {
+          scan();
+          return exactTop();
+        }, hintTop);
+      }
+      if (operation === active) {
+        const report = current();
+        operation = undefined;
+        if (scanning && !life.signal.aborted) panel.setScanning(false);
+        if (report) {
+          scan();
+          if (result !== 'found') done(result);
+        } else if (!life.signal.aborted && routeVersion === route && conversation(location.href)?.url === url) {
+          setNotice(scanning ? 'Scan stopped · conversation layout changed · partial coverage'
+            : 'Could not continue the jump after the conversation layout changed.');
+        }
+      }
+    }
+  }
+
   function anchorArea(): HTMLElement | null {
     return !life.signal.aborted && !outgoingBlocked && chat && conversation(location.href)?.url === chat.url
       ? conversationArea(document) : null;
   }
 
   function waitFor(message: SavedMessage | SavedAnchor): void {
+    if (operation) return;
     clearSelection();
-    if ('favorite' in message) scan();
+    scan();
     if (life.signal.aborted) return;
     selected = message;
+    const area = anchorArea();
+    const scroller = virtualizedTimeline(area);
+    if (scroller) {
+      const prompt = 'favorite' in message;
+      const resolve = prompt ? trySelection : () => {
+        const target = resolveAnchor(anchorArea(), chat, message);
+        if (typeof target !== 'object' || !navigator.jumpTo(target.element, target.range)) return false;
+        clearSelection();
+        clearNotice();
+        return true;
+      };
+      if (resolve()) return;
+      if (!prompt || message.locator.kind !== 'text') {
+        const turnId = prompt && message.locator.kind === 'turn' ? message.locator.id
+          : !prompt ? message.locator.owner.turnId : undefined;
+        const hint = messages.find((item) => item.key === message.key || (turnId && item.turnId === turnId))?.position;
+        setNotice(prompt ? 'Looking for the saved message in this conversation.' : 'Looking for the saved anchor in this conversation.');
+        void runOperation(scroller, false, (session) => seekConversation(session, hint, resolve), () => {
+          clearSelection();
+          setNotice(prompt ? 'Saved message unavailable in the visited windows.' : 'Anchor unavailable. Its response and exact target could not be confirmed.');
+        });
+        return;
+      }
+    }
     if (!('favorite' in message)) {
       setNotice('Looking for the saved anchor in this conversation.');
       retryAnchor(message, 0);
@@ -190,7 +344,7 @@ function start(): void {
 
   function trySelection(): boolean {
     if (!selected || !('favorite' in selected)) return false;
-    const target = resolveSaved(selected, chat?.id, messages);
+    const target = resolveSaved(selected, chat?.id, mounted);
     if (!target || !navigator.jump(target)) return false;
     clearSelection();
     clearNotice();
@@ -226,6 +380,7 @@ function start(): void {
     const next = conversation(currentUrl);
     if (next?.url === chat?.url && routeVersion > 0) return false;
     routeVersion += 1;
+    endOperation();
     selection.stop();
     if (chat?.id && next?.id !== chat.id) {
       for (const message of lastRendered) outgoing.set(message.element, message);
@@ -236,6 +391,9 @@ function start(): void {
     clearNotice();
     navigator.close();
     messages = [];
+    mounted = [];
+    usesVirtualization = false;
+    index.clear();
     lastRendered = [];
     panel.updateIndex(chat, messages, true);
     return true;
@@ -257,16 +415,20 @@ function start(): void {
       return true;
     });
     lastRendered = rendered;
-    const updated = index.build(rendered, chat?.id ?? 'unsaved');
-    panel.setContext(updated.length ? '' : !area ? 'No conversation root was detected.' :
+    mounted = index.build(rendered, chat?.id ?? 'unsaved');
+    const timeline = virtualizedTimeline(area);
+    usesVirtualization ||= !!timeline;
+    const updated = usesVirtualization && chat ? index.merge(mounted, timeline ?? scrollContainer(area)) : mounted;
+    panel.setContext(updated.length ? usesVirtualization
+      ? mounted.length + ' mounted · ' + updated.length + ' discovered in this tab' : '' : !area ? 'No conversation root was detected.' :
       conversationLoading(document) ? 'The conversation is still loading. Wait for the messages, then refresh if needed.' : '');
     panel.refreshLayout();
     if (!sameIndex(messages, updated)) {
-      messages = updated;
-      panel.updateIndex(chat, messages, true);
+      panel.updateIndex(chat, updated, true);
     }
-    navigator.update(messages, area);
-    trySelection();
+    messages = updated;
+    navigator.update(mounted, area);
+    if (!operation) trySelection();
   }
 
   async function refreshState(checkPending = false): Promise<void> {
@@ -288,10 +450,13 @@ function start(): void {
   }
 
   life.signal.addEventListener('abort', () => {
+    endOperation();
     selection.stop();
     navigator.close();
     clearSelection();
     messages = [];
+    mounted = [];
+    index.clear();
     lastRendered = [];
     outgoing = new WeakMap();
     if (slot.__chatGptNavigatorInstance === handle) delete slot.__chatGptNavigatorInstance;

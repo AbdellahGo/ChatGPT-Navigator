@@ -1,5 +1,5 @@
 import { scrollContainer, selectionRange, topInset } from './dom-adapter';
-import type { IndexedMessage } from './message-index';
+import type { MountedMessage } from './message-index';
 
 function behavior(): ScrollBehavior {
   return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
@@ -10,7 +10,7 @@ export class Navigation {
   private highlight: Animation | undefined;
   private rangeLife: AbortController | undefined;
   private observer: IntersectionObserver | undefined;
-  private observed: IndexedMessage[] = [];
+  private observed: MountedMessage[] = [];
   private root: HTMLElement | null = null;
   private visible = new Set<HTMLElement>();
 
@@ -19,7 +19,7 @@ export class Navigation {
     private readonly onRange: (rect?: DOMRect) => void,
   ) {}
 
-  update(messages: IndexedMessage[], area: HTMLElement | null): void {
+  update(messages: MountedMessage[], area: HTMLElement | null): void {
     const root = scrollContainer(messages[0]?.element ?? area);
     if (root === this.root && messages.length === this.observed.length &&
         messages.every((item, index) => item.element === this.observed[index]?.element &&
@@ -46,7 +46,7 @@ export class Navigation {
     for (const item of messages) this.observer.observe(item.element);
   }
 
-  jump(message: IndexedMessage): boolean {
+  jump(message: MountedMessage): boolean {
     return this.jumpTo(message.element, undefined, message.key);
   }
 

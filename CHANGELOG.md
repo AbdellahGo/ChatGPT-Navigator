@@ -1,11 +1,19 @@
 # Changelog
 
-## 1.1.2 — Phase 1, pending live acceptance
+## 1.1.2 — pending live acceptance of Phases 2 and 3
+
+- Modern virtualized conversations retain previously discovered prompts in memory. Search, favorites, and collections work for unmounted prompts.
+- Added a user-triggered, cancellable full-conversation scan with overlapping viewport steps, progress, and reading-position restoration.
+- Added bounded remount navigation for exact saved prompts and anchors. Modern Smart Anchors resolve verified response IDs, recognize DIL components, and preserve explicit text ranges across editor focus.
+- Kept the Phase 1 modern DOM support, legacy workflows, existing permissions, local storage format, isolated editors, and left-side layout.
+- Added offline browser coverage through a synthetic timeline that mounts, removes, and recycles real DOM nodes.
+
+### Phase 1 — accepted on authenticated ChatGPT
 
 - Added user-prompt detection for the modern ChatGPT transcript. ChatGPT's accepted prompt IDs and enclosing turn keys are validated before use with existing bookmark formats.
 - Added observer coverage for modern prompt mounts, marker changes, and unmounts. Direct jumps revalidate the mounted target to handle recycled DOM nodes.
 - Added three sanitized snapshots and Chrome coverage for the 9, 2, and 3 mounted windows, ordering, search, direct jumps, favorites, and collections.
-- Kept legacy Smart Anchors, isolated editors, the left layout, storage schema, and extension permissions. Phase 2 and Phase 3 remain pending live acceptance.
+- Kept legacy Smart Anchors, isolated editors, the left layout, storage schema, and extension permissions. The Phase 1 live test confirmed modern prompt extraction, favorites, collection creation, and left placement.
 
 ## 1.1.1
 

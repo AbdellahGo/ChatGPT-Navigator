@@ -1,4 +1,4 @@
-# Project state for 1.1.2 Phase 1
+# Project state for 1.1.2
 
 ## Delivered
 
@@ -14,8 +14,8 @@
 
 - Build with strict TypeScript and a small static bundler. Use browser-native APIs and no runtime dependencies.
 - Keep ChatGPT selectors in one DOM adapter. Prefer message IDs, then turn IDs. Use a text fallback only when unique among rendered messages.
-- Keep the conversation index transient. Serialize local writes in the worker and keep pending navigation keys in Chrome session storage.
-- Use a separate versioned anchor locator scoped first to a canonical conversation and then to a stable response or turn. Verify a type and fingerprint and require a unique match. Retry delayed content for up to about five seconds after an explicit open.
+- Keep the modern index scoped to one active conversation. Merge stable prompt and turn keys as the DOM mounts and unmounts. Order entries using measured geometry and overlapping observations. Drop detached element references. Leave ambiguous branch history discoverable, and replace a prior prompt when the same observed turn supplies a distinct verified prompt ID.
+- Share bounded viewport traversal between an explicit scan and a user-requested remount. Read approximate positions only as hints. Confirm exact prompt or anchor identity from the mounted DOM before performing the final jump.
 - Keep the existing Chrome local storage key. Read V1 records as schema 2 in memory, then write the validated schema atomically on the next change. Keep collection entry ordering and bookmark keys.
 - Inject only after a toolbar click. For a saved prompt in another conversation, continue the jump after the next toolbar click on the destination page.
 
@@ -29,20 +29,23 @@
 
 The bottom capture was available locally as **tests/fixtures/real-chatgpt-dom.html**. The first two use their supplied top and middle filenames. The captures have 14 distinct turn keys and no overlap. All three are missing the four legacy author, turn, message ID, and turn ID markers. The old adapter therefore had no candidates in these captures.
 
-The modern path uses the user bubble within its accepted-prompt and virtualized-turn wrappers. The accepted-prompt ID and enclosing turn key are equal in all 14 captured prompts. The content-search turn key is a separate value. Observed assistant search ID attributes contain two to four space-separated IDs. The Phase 1 implementation reads user text only and leaves those assistant IDs for Phase 3.
+The modern path uses the user bubble within its accepted-prompt and virtualized-turn wrappers. The accepted-prompt ID and enclosing turn key are equal in all 14 captured prompts. The content-search turn key is a separate value. Observed assistant search ID attributes contain two to four space-separated IDs. Ordinary indexing still reads only user prompts. Assistant owners are inspected for explicit anchor capture and resolution. A unique structural selection or DIL ID wins over search aliases. Multiple search tokens alone supply no owner.
 
-**Current gate:** Phase 1 is pending the user's authenticated browser acceptance. Accumulated indexing and remount navigation are Phase 2. Modern Smart Anchors are Phase 3. Neither phase is started.
+**Root causes resolved:** Phase 1 replaced the legacy-only prompt adapter. The Phase 1 index then replaced every row from a fresh DOM snapshot, so virtualization removed older rows. Legacy-only owner matching also rejected modern assistant targets. Phases 2 and 3 add accumulated discovery, remounting, and verified modern response and DIL component ownership.
+
+**Acceptance:** The user accepted Phase 1 on authenticated ChatGPT at commit cdeef917bda7613f3ad0618576227a12fd689a24. Phases 2 and 3 are implemented and pending live acceptance.
 
 ## Verification
 
 - V1.1.0 baseline passed strict TypeScript, 15 unit and artifact tests, and 15 Chrome browser scenarios.
 - The original 1.1.1 reference was a loading-shell capture. The three later captures contain rendered turns and were inspected locally as static HTML. Regression fixtures reproduce their structure with synthetic IDs and text.
 - V1.1.1 baseline passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 Chrome browser scenarios.
-- V1.1.2 Phase 1 passed strict TypeScript, the production build, 15 unit and artifact tests, and 23 Chrome browser scenarios. The four added scenarios cover the modern mounted windows, mutation and exclusion rules, search and bookmarks, and recycled DOM nodes.
+- V1.1.2 Phase 1 passed strict TypeScript, the production build, 15 unit and artifact tests, and 23 Chrome browser scenarios.
+- V1.1.2 Phases 2 and 3 passed strict TypeScript, the production build, 15 unit and artifact tests, and 29 Chrome browser scenarios. The recycling fixture verifies 14 prompts in order, position restoration through layout growth and cancellation, modern DIL and range anchors, route isolation, and saved target remounting after restart.
 - Synthetic regressions combine the captured shell structure with authored message markup. They test hydration, boxless and nested wrappers, isolation from a simulated native keyboard handler, precise anchors, and responsive left docking. See the security report for verification details.
 
 ## Remaining verification
 
-- Run the Phase 1 checklist in the README on authenticated ChatGPT. If a conversation still fails, collect the structural diagnostic after the prompts appear.
+- Run the current README checklist on authenticated ChatGPT. Exact ordering between disjoint windows remains an estimate until stable observations overlap. A pass through the scroll range can still miss a prompt that the host never mounts.
 - Test older supported Chrome versions and assistive technologies separately.
 

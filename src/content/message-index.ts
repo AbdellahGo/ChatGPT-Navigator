@@ -1,13 +1,27 @@
-import type { RenderedMessage } from './dom-adapter';
+import { selectionRange, type RenderedMessage } from './dom-adapter';
 import { messageKey, preview, type Locator } from '../security/validation';
 import type { SavedMessage } from '../storage/model';
 
 export const TEXTLESS = 'Message without visible text';
-export interface IndexedMessage extends RenderedMessage {
+export interface ScrollHint {
+  top: number;
+  extent: number;
+}
+
+export interface IndexedMessage extends Omit<RenderedMessage, 'element'> {
+  element: HTMLElement | undefined;
   ordinal: number;
   key: string;
+  conversationId: string;
   locator: Locator | undefined;
+  position?: ScrollHint;
 }
+
+export interface MountedMessage extends IndexedMessage {
+  element: HTMLElement;
+}
+
+type Observation = { message: IndexedMessage; order: number };
 
 function fingerprint(text: string): string {
   let first = 0x811c9dc5;
@@ -24,8 +38,9 @@ function fingerprint(text: string): string {
 export class MessageIndex {
   private transient = new WeakMap<HTMLElement, number>();
   private nextTransient = 0;
+  private accumulated = new Map<string, Observation>();
 
-  build(rendered: RenderedMessage[], conversationId: string): IndexedMessage[] {
+  build(rendered: RenderedMessage[], conversationId: string): MountedMessage[] {
     const seen = new Set<string>();
     const fallbackCounts = new Map<string, number>();
     const textCounts = new Map<string, number>();
@@ -41,7 +56,7 @@ export class MessageIndex {
       return { kind: 'text', id };
     });
     const identifiedTurns = new Set(rendered.filter((item) => item.messageId && item.turnId).map((item) => item.turnId));
-    const result: IndexedMessage[] = [];
+    const result: MountedMessage[] = [];
     for (const [position, message] of rendered.entries()) {
       let locator = ids[position];
       if (locator?.kind === 'turn' && identifiedTurns.has(locator.id)) continue;
@@ -58,15 +73,85 @@ export class MessageIndex {
       }
       if (seen.has(key)) continue;
       seen.add(key);
-      result.push({ ...message, key, locator, ordinal: result.length + 1 });
+      result.push({ ...message, key, conversationId, locator, ordinal: result.length + 1 });
     }
     return result;
   }
+
+  clear(): void {
+    this.accumulated.clear();
+    this.transient = new WeakMap();
+    this.nextTransient = 0;
+  }
+
+  merge(mounted: MountedMessage[], scroller: HTMLElement | null): IndexedMessage[] {
+    const viewportTop = scroller?.ownerDocument.scrollingElement === scroller ? 0
+      : (scroller?.getBoundingClientRect().top ?? 0) + (scroller?.clientTop ?? 0);
+    const extent = Math.max(0, (scroller?.scrollHeight ?? 0) - (scroller?.clientHeight ?? 0));
+    let order = -1;
+    const current = new Map<string, Observation>();
+    const turnCounts = new Map<string, number>();
+    for (const entry of mounted) {
+      const rect = entry.element.getClientRects().length ? entry.element.getBoundingClientRect()
+        : selectionRange(entry.element)?.getBoundingClientRect();
+      const top = rect ? Math.max(0, (scroller?.scrollTop ?? 0) + rect.top - viewportTop) : order + 1;
+      order = Math.max(top, order + 0.01);
+      current.set(entry.key, { message: { ...entry, ...(scroller && rect ? { position: { top, extent } } : {}) }, order });
+      if (entry.turnId) turnCounts.set(entry.turnId, (turnCounts.get(entry.turnId) ?? 0) + 1);
+    }
+
+    const turns = new Map(mounted.filter((entry) => entry.turnId && turnCounts.get(entry.turnId) === 1)
+      .map((entry) => [entry.turnId, entry]));
+    const strongTurns = new Set([...this.accumulated.values()].flatMap(({ message }) =>
+      message.messageId && message.turnId ? [message.turnId] : []));
+    const overlaps = [...current.values()].flatMap((entry) => {
+      const prior = this.accumulated.get(entry.message.key);
+      return prior ? [{ old: prior.order, next: entry.order }] : [];
+    }).sort((a, b) => a.old - b.old);
+    // Explicit overlap aligns the older estimates with the currently rendered window.
+    // Conflicting overlap order can be a branch change. Keep the unobserved hints as estimates.
+    const aligned = overlaps.every((point, index) => !index || point.next >= (overlaps[index - 1]?.next ?? point.next));
+    for (const [key, prior] of this.accumulated) {
+      if (current.has(key)) continue;
+      const replacement = turns.get(prior.message.turnId);
+      if (replacement && replacement.key !== key && replacement.messageId) {
+        this.accumulated.delete(key);
+        continue;
+      }
+      const estimate = aligned ? rebase(prior.order, overlaps) : prior.order;
+      const position = prior.message.position;
+      this.accumulated.set(key, {
+        order: estimate,
+        message: { ...prior.message, element: undefined,
+          ...(position && overlaps.length && aligned ? { position: { top: Math.max(0, estimate), extent } } : {}) },
+      });
+    }
+    for (const [key, entry] of current) {
+      if (entry.message.messageId || (entry.message.turnId && !strongTurns.has(entry.message.turnId))) {
+        this.accumulated.set(key, entry);
+      }
+    }
+    const rows = [...this.accumulated.values()].filter(({ message }) =>
+      message.element || !turns.has(message.turnId) || current.has(message.key));
+    rows.push(...[...current.values()].filter(({ message }) => !this.accumulated.has(message.key)));
+    return rows.sort((a, b) => a.order - b.order).map(({ message }, index) => ({ ...message, ordinal: index + 1 }));
+  }
+}
+
+function rebase(order: number, overlaps: { old: number; next: number }[]): number {
+  const first = overlaps[0];
+  if (!first) return order;
+  const right = overlaps.findIndex((point) => point.old >= order);
+  if (right === 0) return order + first.next - first.old;
+  const left = overlaps[right === -1 ? overlaps.length - 1 : right - 1] ?? first;
+  const next = overlaps[right];
+  if (!next || next.old === left.old) return order + left.next - left.old;
+  return left.next + (next.next - left.next) * (order - left.old) / (next.old - left.old);
 }
 
 export function resolveSaved(
-  saved: SavedMessage, conversationId: string | undefined, messages: IndexedMessage[],
-): IndexedMessage | undefined {
+  saved: SavedMessage, conversationId: string | undefined, messages: MountedMessage[],
+): MountedMessage | undefined {
   if (saved.conversationId !== conversationId) return;
   return messages.find((message) => {
     if (saved.locator.kind === 'turn') return message.turnId === saved.locator.id &&

@@ -1,4 +1,4 @@
-# ChatGPT Navigator 1.1.2 — Phase 1, pending live acceptance
+# ChatGPT Navigator 1.1.2 — Phases 2 and 3, pending live acceptance
 
 ChatGPT Navigator gives long ChatGPT conversations a searchable index of your messages. Jump back to a prompt, star it for later, or use Smart Anchors to bookmark a specific place in a response. It runs locally in Chrome and activates when you click its toolbar icon.
 
@@ -11,11 +11,11 @@ ChatGPT Navigator gives long ChatGPT conversations a searchable index of your me
 
 The production folder is ready to load. Installation from that folder requires Chrome 106 or newer. Building from source requires Node.js 22 or newer.
 
-**Upgrading** — Keep the installed extension and the same **dist** folder. Use the Phase 1 build of 1.1.2 there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.2 Phase 1 keeps that schema.
+**Upgrading** — Keep the installed extension and the same **dist** folder. Use the current 1.1.2 build there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.2 keeps that schema.
 
 ## Use the navigator
 
-- **All messages** shows your rendered prompts in conversation order. Select a row to scroll to the original message or use **Show full message** to read it in the sidebar. The star and folder icons save it.
+- **All messages** shows prompts discovered in this conversation. The modern timeline retains earlier discoveries as you scroll, including prompts that are no longer mounted. Select a row to scroll to the original message or use **Show full message** to read it in the sidebar. The star and folder icons save it.
 - **Search messages** filters as you type. Results show the matched text and the total indexed count. Search works with accents and Arabic diacritics. Select the clear icon or press **Escape** in the search field to reset it.
 - **Favorites** shows saved prompts from this conversation and earlier conversations. **Current conversation only** narrows the view.
 - **Collections** groups saved prompts and Smart Anchors. Use an item's folder button to add it to multiple collections. Deleting a collection keeps anchors, starred favorites, and memberships in other collections.
@@ -34,32 +34,25 @@ Chrome stores favorites, anchors, collections, and display preferences in the cu
 
 Supported targets include headings, paragraphs, code blocks, tables, lists, diagrams, charts, image containers, writing blocks, rendered prompts, and recognizable embedded containers. For iframes and Shadow DOM components, select the identifiable outer container. A saved text span highlights and scrolls to the range when its block and offsets can still be verified.
 
-The jump checks the current conversation and the containing message or turn, then verifies a type and local fingerprint within that message. Repeated matches are reported as ambiguous. A removed target, edited content, or a different branch can make an anchor unavailable. For older responses, scroll to load the content, then choose the anchor again or refresh the index. The extension stores anchor names, descriptions, and locator metadata locally.
+On the modern layout, Smart Anchors check the response’s selection or DIL identity and its enclosing turn. The jump can remount the turn and then verify the exact component or text range before highlighting it. Ambiguous owners or targets, edited contents, and reassigned turns can make an anchor unavailable. The extension saves anchor names, descriptions, and locator metadata locally.
 
-## Phase 1 acceptance on ChatGPT
+## Scan and remount
 
-1. Reload Navigator in **chrome://extensions**, refresh the affected authenticated conversation, and click the toolbar icon.
-2. At the top, middle, and bottom, wait for the prompts to render. Check that the **All messages** tab lists the prompts shown by ChatGPT in their on-page order. Assistant responses and composer drafts should stay outside the list. The mounted count may change as you scroll.
-3. Search for text from a visible prompt, then click the result and confirm Navigator jumps to that exact prompt. Try another prompt after scrolling to a different section.
-4. Star a rendered prompt, create a test collection, add the prompt to it, and reload the tab. Confirm the favorite and collection membership persist. Open a collection dialog and type while checking that the native composer stays unchanged.
-5. Report which steps passed and which failed. If the count is zero or a jump fails, run the local structural diagnostic after the prompts have rendered. Share only the returned object and the step that failed.
+Choose **All messages → Scan full conversation** to start a foreground traversal. Navigator saves your reading position, goes to the start, and scrolls through overlapping windows. It updates the number of discovered prompts and estimates progress from the current scroll range. **Cancel scan** keeps what was discovered and returns to your reading position when possible. Switching conversations or closing Navigator stops the operation.
 
-The 9, 2, and 3 counts are reference observations and fixture expectations. They can vary on the live page with render timing and viewport. This build shows currently mounted prompts. Conversation-wide accumulation, remounting an unmounted prompt, and modern Smart Anchors remain gated behind the next acceptance steps.
+Scan stops after up to 400 positions or about 105 seconds. A completed traversal report means it reached the end of the available scroll range. The discovered count can omit content that ChatGPT did not render. Stalled loading, uncovered windows, and limits produce a partial-coverage status. The accumulated index and approximate positions stay in memory and clear when you switch conversations or close the sidebar.
 
-## Conversation loading
+You can search, star, and collect a discovered prompt while its DOM element is unmounted. Opening it uses its approximate position as a hint and checks its stable ID before jumping. A saved favorite or anchor can also initiate a bounded search after a reload or Chrome restart. A jump can fail when the search limit is reached, the branch has changed, or ChatGPT no longer renders the target.
 
-The index covers supported user messages that ChatGPT has rendered. Scroll through a long conversation to load older messages, then use **Refresh message index** if needed. Numbering reflects the messages currently discovered on the selected branch. A prompt with an ambiguous text-only locator can still be opened from the current index. Saving becomes available when the navigator can identify it reliably.
-
-If ChatGPT only exposes its opening skeleton, Navigator displays a loading notice. Wait for the messages to appear. If the count is still zero, follow the structural diagnostic below.
-
-Opening a saved message or an anchor from another conversation navigates the current tab to the saved ChatGPT URL. **Click the extension icon again after the page loads** to finish the jump. A refresh also requires a click to activate the new document. Anchor resolution retries for up to about five seconds for delayed content.
+Opening a saved prompt or anchor from another conversation navigates the current tab to the saved ChatGPT URL. **Click the extension icon again after the page loads** to continue the jump. A refresh also requires a click to activate the new document.
 
 ## Live acceptance and structural diagnosis
 
-1. Reload Navigator in **chrome://extensions**, refresh a long authenticated ChatGPT conversation, and activate it again. Wait until the conversation is visible. Check that the prompts are in order, and test search and a jump to an older one.
-2. With the native composer empty, create and rename a temporary collection. Type in both search fields and in a new anchor's name and description. Test English, French and Arabic text, arrows, Backspace, selection, paste, Tab, Enter, and Escape. The composer should stay unchanged.
-3. Use **Select anchor** on a heading, paragraph, code block, table, or diagram. Verify the outline identifies the exact element before saving. Open the saved anchor, then test a jump from another conversation and reactivate on the destination page. For an embedded frame, choose an identifiable outer container with **Next target**.
-4. Open and close ChatGPT's native navigation, resize Navigator, narrow the browser, and collapse or close Navigator. Check that the composer stays available and Navigator releases its reserved space when collapsed or closed.
+1. Reload Navigator in **chrome://extensions**, refresh a long ChatGPT conversation, and activate it again. Start near the bottom, scroll upward, and search for a prompt you previously saw. Confirm the result stays in the list and the jump highlights that exact prompt.
+2. Start **Scan full conversation** from a recognizable reading position. Cancel once and check that newly found prompts remain searchable and your reading position returns. Then run a full scan and check the final coverage status and reading position.
+3. Star an unmounted prompt, add it to a collection, and restart Chrome. Reopen the conversation, activate Navigator, and open the saved prompt.
+4. Save anchors on a heading, a table or diagram, and a text selection. Scroll far enough to unmount their turns, then open the anchors and check the exact highlights. Try the same operation from another conversation and reactivate Navigator on the destination page.
+5. Check that the left dock and isolated editors still work. Type in the search field and a collection dialog and confirm the native composer stays unchanged.
 
 If the symptoms remain, open the affected tab's **DevTools → Sources → Snippets** after the messages are visible. Create a snippet from the local **scripts/dom-diagnostic.js** file, run it, and copy only its returned object. For a focus check, start it after focusing the affected field if the console preserves page focus. The report consists of structural counts, marker and visibility flags, identifier presence, and a focus category. It excludes message content, raw IDs, URLs, credentials, and page HTML. The raw snapshot should stay local.
 
