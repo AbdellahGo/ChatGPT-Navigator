@@ -1,5 +1,7 @@
 # Project state for 1.1.4
 
+**Live acceptance failed.** The user observed repeated viewport moves and unsuccessful jumps after turns unmounted. V1.1.3 at `6cec7069` remains the accepted baseline. See the [navigation investigation and recovery instructions](NAVIGATION_RESEARCH.md).
+
 ## Delivered
 
 - Manifest V3 extension in **dist/** with toolbar activation, top-frame origin checks, and an isolated content script.
@@ -79,6 +81,6 @@ The existing sandboxed about:blank frame showed no script attempt or warning dur
 
 ## Remaining verification
 
-- Run the 1.1.4 Smart Jump checklist in the README on authenticated ChatGPT, including jumps after the host has unmounted nearby turns. Exact ordering between disjoint windows remains an estimate until stable observations overlap. A pass through the scroll range can still miss a prompt that the host never mounts.
+- Verify the one-call native list experiment on the designated synthetic ChatGPT thread before proposing a production change. Exact ordering between disjoint windows remains an estimate until stable observations overlap. A pass through the scroll range can still miss a prompt that the host never mounts.
 - Test older supported Chrome versions and assistive technologies separately.
 
