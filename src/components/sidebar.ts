@@ -23,6 +23,7 @@ interface Row {
 }
 interface Actions {
   close: () => void;
+  clearCache: () => Promise<boolean>;
   refresh: () => void;
   top: () => void;
   scan: () => void;
@@ -48,6 +49,7 @@ export class Sidebar {
   private readonly list = node('div', 'list');
   private readonly count = node('output', 'count');
   private readonly status = node('div', 'activity');
+  private readonly cacheStatus = node('div', 'cache-status');
   private readonly search = node('input');
   private readonly searchBox = node('div', 'search');
   private readonly searchClear: HTMLButtonElement;
@@ -205,7 +207,8 @@ export class Sidebar {
     this.launcher = button('Expand ChatGPT Navigator', () => this.setCollapsed(false),
       { icon: 'brand', iconOnly: true, className: 'launcher' });
     this.launcher.setAttribute('aria-controls', this.panel.id);
-    this.panel.append(this.resize, header, this.searchBox, tabs, toolbar, this.list, footer);
+    this.cacheStatus.hidden = true;
+    this.panel.append(this.resize, header, this.searchBox, tabs, toolbar, this.cacheStatus, this.list, footer);
     for (const guide of [this.outline, this.rangeOutline]) {
       guide.hidden = true;
       guide.setAttribute('aria-hidden', 'true');
@@ -275,6 +278,11 @@ export class Sidebar {
     this.scanning = scanning;
     this.render();
     if (this.tab === 'all') this.list.querySelector<HTMLElement>('[data-focus="scan-conversation"]')?.focus({ preventScroll: true });
+  }
+
+  setCacheStatus(message: string): void {
+    this.cacheStatus.textContent = message;
+    this.cacheStatus.hidden = !message || this.tab !== 'all';
   }
 
   setContext(message: string): void {
@@ -364,6 +372,7 @@ export class Sidebar {
     this.launcher.hidden = !this.collapsed;
     this.launcher.setAttribute('aria-expanded', String(!this.collapsed));
     if (this.collapsed) return;
+    this.cacheStatus.hidden = !this.cacheStatus.textContent || this.tab !== 'all';
     this.searchClear.hidden = !this.search.value;
     for (const [tab, element] of this.tabs) element.setAttribute('aria-pressed', String(tab === this.tab));
     const collection = this.state.collections.find((item) => item.id === this.activeCollection);
@@ -889,19 +898,26 @@ export class Sidebar {
 
   private settings(): void {
     const detail = node('p', '', 'Favorites, anchors, collections, and display preferences are saved in this Chrome profile. Chrome does not encrypt extension storage by default.');
+    const cache = button('Clear conversation cache', () => {
+      this.confirm('Clear conversation cache',
+        node('p', '', 'Clear this conversation’s cached prompts in this tab? Favorites, anchors, and collections will stay saved.'),
+        'Clear conversation cache', this.actions.clearCache);
+    }, { icon: 'trash' });
+    cache.disabled = !this.chat;
     const reset = button('Delete all saved data', () => {
       this.confirm('Delete all saved data',
-        node('p', '', 'Remove all Navigator favorites, anchors, collections, and preferences from this profile? Your ChatGPT conversations will stay intact.'),
+        node('p', '', 'Remove all Navigator favorites, anchors, collections, preferences, and conversation caches from this profile? Your ChatGPT conversations will stay intact.'),
         'Delete all saved data', { action: 'reset' });
     }, { icon: 'trash', className: 'button danger' });
-    this.showDialog('Local data', detail, this.section(reset));
+    this.showDialog('Local data', detail, this.section(cache, reset));
   }
 
-  private confirm(title: string, detail: HTMLElement, label: string, mutation: Mutation): void {
+  private confirm(title: string, detail: HTMLElement, label: string, mutation: Mutation | (() => Promise<boolean>)): void {
     const cancel = button('Cancel', () => this.dialog.close());
     const remove = button(label, () => {
       remove.disabled = true;
-      void this.actions.write(mutation).then((success) => {
+      const result = typeof mutation === 'function' ? mutation() : this.actions.write(mutation);
+      void result.then((success) => {
         if (success) this.dialog.close();
         remove.disabled = false;
       });

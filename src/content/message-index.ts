@@ -1,6 +1,7 @@
 import { selectionRange, type RenderedMessage } from './dom-adapter';
 import { messageKey, preview, type Locator } from '../security/validation';
 import type { SavedMessage } from '../storage/model';
+import type { CachedPrompt } from '../security/session-cache';
 
 export const TEXTLESS = 'Message without visible text';
 export interface ScrollHint {
@@ -84,7 +85,28 @@ export class MessageIndex {
     this.nextTransient = 0;
   }
 
-  merge(mounted: MountedMessage[], scroller: HTMLElement | null): IndexedMessage[] {
+  snapshot(): CachedPrompt[] {
+    return [...this.accumulated.values()].sort((a, b) => a.order - b.order).map(({ message, order }) => {
+      const row: CachedPrompt = { key: message.key, text: message.text, order: Math.round(order * 100) / 100 };
+      if (message.messageId) row.messageId = message.messageId;
+      if (message.turnId) row.turnId = message.turnId;
+      if (message.position) row.position = { top: Math.round(message.position.top), extent: Math.round(message.position.extent) };
+      return row;
+    });
+  }
+
+  restore(rows: CachedPrompt[], conversationId: string): void {
+    for (const { key, messageId, turnId, text, order, position } of rows) {
+      if (this.accumulated.has(key)) continue;
+      const locator: Locator | undefined = messageId ? { kind: 'message', id: messageId }
+        : turnId ? { kind: 'turn', id: turnId } : undefined;
+      if (!locator) continue;
+      this.accumulated.set(key, { order, message: { key, text, conversationId, locator, ordinal: 0,
+        element: undefined, messageId, turnId, ...(position ? { position } : {}) } });
+    }
+  }
+
+  merge(mounted: MountedMessage[], scroller: HTMLElement | null, virtualized = true): IndexedMessage[] {
     const viewportTop = scroller?.ownerDocument.scrollingElement === scroller ? 0
       : (scroller?.getBoundingClientRect().top ?? 0) + (scroller?.clientTop ?? 0);
     const extent = Math.max(0, (scroller?.scrollHeight ?? 0) - (scroller?.clientHeight ?? 0));
@@ -114,7 +136,7 @@ export class MessageIndex {
     for (const [key, prior] of this.accumulated) {
       if (current.has(key)) continue;
       const replacement = turns.get(prior.message.turnId);
-      if (replacement && replacement.key !== key && replacement.messageId) {
+      if (!virtualized || (replacement && replacement.key !== key && replacement.messageId)) {
         this.accumulated.delete(key);
         continue;
       }

@@ -1,4 +1,5 @@
 import { Repository } from '../storage/repository';
+import { SessionCache } from '../storage/session-cache';
 import { isEligibleSender, parseRequest, type Request } from '../security/protocol';
 import { conversation, isChatPage, record } from '../security/validation';
 import { isSavedKey } from '../security/anchors';
@@ -6,6 +7,7 @@ import { isSavedKey } from '../security/anchors';
 const local = chrome.storage.local;
 const session = chrome.storage.session;
 const repository = new Repository(local);
+const cache = new SessionCache(session);
 const storageReady = Promise.all([
   local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
   session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }),
@@ -29,7 +31,7 @@ async function activate(tab: ExtensionTab): Promise<void> {
     func: () => location.origin === 'https://chatgpt.com' && window === window.top,
   });
   if (!probe?.result || probe.frameId !== 0 || !probe.documentId) return;
-  await session.set({ [grantKey(tabId)]: probe.documentId });
+  await cache.serialize(() => session.set({ [grantKey(tabId)]: probe.documentId }));
   await chrome.scripting.executeScript({
     target: { tabId, documentIds: [probe.documentId] },
     world: 'ISOLATED',
@@ -45,6 +47,10 @@ async function handle(request: Request, sender: ExtensionSender): Promise<unknow
   const activeUrl = sender.tab.url ?? sender.url;
   if (!isChatPage(activeUrl)) throw new Error('Unauthorized route');
   const current = conversation(activeUrl);
+  if (request.action === 'cache-read' || request.action === 'cache-write' || request.action === 'cache-clear') {
+    if (request.url !== current?.url) throw new Error('Unauthorized cache route');
+    return cache.access(tabId, request);
+  }
   if (request.action === 'read') return repository.read();
   if (request.action === 'pending') {
     const key = pendingKey(tabId);
@@ -75,6 +81,7 @@ async function handle(request: Request, sender: ExtensionSender): Promise<unknow
   if (request.action === 'reset') {
     const pending = Object.keys(await session.get(null)).filter((key) => /^pending:\d+$/u.test(key));
     if (pending.length) await session.remove(pending);
+    await cache.remove();
   }
   return repository.write(request, current?.url ?? '');
 }
@@ -91,7 +98,9 @@ chrome.action.onClicked.addListener((tab) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const request = parseRequest(message);
   if (!request || !isEligibleSender(sender, chrome.runtime.id)) return;
-  void handle(request, sender).then(
+  const answer = request.action === 'reset' || request.action.startsWith('cache-')
+    ? cache.serialize(() => handle(request, sender)) : handle(request, sender);
+  void answer.then(
     (value) => reply({ ok: true, value }),
     () => reply({ ok: false }),
   );
@@ -99,6 +108,9 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {
-  void Promise.all([session.remove(grantKey(tabId)), session.remove(pendingKey(tabId))]).catch(() => undefined);
+  void cache.serialize(async () => {
+    await session.remove([grantKey(tabId), pendingKey(tabId)]);
+    await cache.remove(tabId);
+  }).catch(() => undefined);
 });
 

@@ -731,6 +731,7 @@ async function installVirtualizer(page, initial = 1) {
     let expanded = false;
     let branch = -1;
     let prefix = '';
+    const edits = new Map();
     function render() {
       const start = scroller.scrollTop - 140;
       const end = scroller.scrollTop + scroller.clientHeight + 140;
@@ -766,7 +767,7 @@ async function installVirtualizer(page, initial = 1) {
         node.querySelector('[data-content-search-turn-key]').dataset.contentSearchTurnKey = 'search-' + key;
         node.querySelector('[data-accepted-prompt-id]').dataset.acceptedPromptId = key + (index === branch ? '-branch' : '');
         const prompt = node.querySelector('.whitespace-pre-wrap');
-        const expected = prefix + (index === branch ? 'Replacement branch prompt' : text(index));
+        const expected = prefix + (index === branch ? 'Replacement branch prompt' : edits.get(index) ?? text(index));
         if (prompt.textContent !== expected) prompt.textContent = expected;
         node.querySelector('[data-chatgpt-assistant-response]').dataset.chatgptSearchMessageIds = 'alternative-' + key + ' ' + response;
         node.querySelector('[data-chatgpt-selection-message-id]').dataset.chatgptSelectionMessageId = response;
@@ -788,9 +789,11 @@ async function installVirtualizer(page, initial = 1) {
       state,
       go: (number) => { scroller.scrollTop = offset(number - 1) + 35; schedule(); },
       branch: (number) => { branch = number - 1; render(); },
-      next: (url) => {
+      edit: (number, value) => { edits.set(number - 1, value); render(); },
+      append: () => { heights.push(499); ids.push('fixture-prompt-' + ((ids.length * 7) % 17)); render(); },
+      next: (url, label = 'Other ') => {
         history.pushState({}, '', url);
-        setTimeout(() => { prefix = 'Other '; scroller.scrollTop = 0; render(); }, 110);
+        setTimeout(() => { prefix = label; scroller.scrollTop = 0; render(); }, 110);
       },
     };
     root.style.height = offset(heights.length) + 'px';
@@ -994,6 +997,166 @@ test('Phases 2 and 3 with a recycling ChatGPT timeline', { timeout: 95000 }, asy
     }), 'restored modern text-range highlight', 9500);
     assert.ok(await reopened.evaluate('!!document.querySelector(' + JSON.stringify(virtualTarget(8)) + ')'));
   });
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
+
+test('session cache survives Close and refresh, stays tab and conversation scoped, and clears independently', { timeout: 65000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  const browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const sameConversation = VIRTUAL + '?other-tab=1';
+  const snapshots = new Map([...fixtures, [sameConversation, fixtures.get(VIRTUAL)]]);
+  const page = await Page.create(browser, snapshots, requests);
+  const caches = () => withWorker(browser, id, `chrome.storage.session.get(null).then(items =>
+    Object.values(items).filter(value => value && value.data && value.data.snapshot))`);
+  const activateVirtual = async (view, url) => {
+    await view.navigate(url);
+    await installVirtualizer(view);
+    await goVirtual(view, 1);
+    await view.trigger(id);
+  };
+  await activateVirtual(page, VIRTUAL);
+  await page.click('button', 'Scan full conversation');
+  await until(async () => (await page.text('.cache-status'))?.includes('traversal reached the end'), 'cached full traversal', 14000);
+  await expectText(page, '.count', '14 messages');
+  const firstPosition = await page.evaluate('scroller.scrollTop');
+  await page.click('button', 'Scan full conversation');
+  await expectIncludes(page, '.activity', 'Scanning');
+  await page.click('button', 'Cancel scan');
+  await expectIncludes(page, '.activity', 'Scan cancelled');
+  assert.ok(Math.abs((await page.evaluate('scroller.scrollTop')) - firstPosition) < 6);
+
+  await page.evaluate('fixtureVirtual.edit(1, "Updated synthetic first prompt")');
+  await expectIncludes(page, '.list', 'Updated synthetic first prompt');
+  await page.click('button', 'Close navigator');
+  await until(async () => (await page.roots()).length === 0, 'sidebar closes after a pending cache update');
+  assert.equal((await caches())[0].data.snapshot.rows[0].text, 'Updated synthetic first prompt');
+  await page.trigger(id);
+  await expectText(page, '.count', '14 messages');
+  await expectIncludes(page, '.cache-status', 'Restored session cache');
+  await expectIncludes(page, '.cache-status', 'partial coverage');
+  await expectIncludes(page, '.list', 'Updated synthetic first prompt');
+
+  await page.send('Page.reload');
+  await until(() => page.evaluate('document.readyState === "complete" && !window.fixtureVirtual'), 'new page document');
+  assert.deepEqual(await page.roots(), []);
+  await installVirtualizer(page);
+  await goVirtual(page, 1);
+  await page.trigger(id);
+  await expectIncludes(page, '.cache-status', 'Restored session cache');
+  await expectText(page, '.count', '14 messages');
+  assert.equal(await page.evaluate('!!document.querySelector(' + JSON.stringify(virtualTarget(14)) + ')'), false);
+  await page.click('.search input');
+  await page.input(promptLabel(14));
+  await expectIncludes(page, '.list', 'Not currently mounted');
+  await page.click('.jump');
+  await expectJump(page, virtualTarget(14), false);
+  await page.click('button', 'Add favorite');
+  await page.click('button', 'Clear search');
+  await createCollection(page, 'Cache test collection');
+  await page.click('.tab', 'Anchors');
+  await saveAnchor(page, virtualTarget(14, '[data-d-component="title"]'), 'Heading', 'Cache test anchor');
+  await page.click('.tab', 'All messages');
+  await page.evaluate('fixtureVirtual.append()');
+  await goVirtual(page, 15);
+  await expectText(page, '.count', '15 messages');
+  await expectIncludes(page, '.cache-status', '15 prompts');
+  await goVirtual(page, 14);
+  await goVirtual(page, 15);
+  await expectText(page, '.count', '15 messages');
+
+  const other = await Page.create(browser, snapshots, requests);
+  await activateVirtual(other, sameConversation);
+  await expectIncludes(other, '.list', promptLabel(1));
+  assert.ok(!(await other.text('.list')).includes(promptLabel(14)));
+  await expectIncludes(other, '.cache-status', 'Session cache');
+  const records = await caches();
+  assert.equal(records.length, 2);
+  assert.notEqual(records[0].tabId, records[1].tabId);
+  for (const entry of records) assert.equal(entry.conversationId, 'synthetic-virtual');
+  await browser.send('Target.closeTarget', { targetId: other.targetId });
+  await until(async () => (await caches()).length === 1, 'closed tab cache removal');
+
+  await page.click('.tab', 'All messages');
+  await page.evaluate('fixtureVirtual.next(' + JSON.stringify(VIRTUAL_NEXT) + ')');
+  await expectIncludes(page, '.list', 'Other Fixture prompt');
+  assert.ok(!(await page.text('.list')).includes(promptLabel(14)));
+  await expectIncludes(page, '.cache-status', 'Session cache');
+  assert.equal((await caches()).length, 2);
+  await page.evaluate('fixtureVirtual.next(' + JSON.stringify(VIRTUAL) + ', "")');
+  await expectIncludes(page, '.cache-status', 'Restored session cache');
+  await expectText(page, '.count', '15 messages');
+  assert.doesNotMatch(await page.text('.list'), /Other Fixture/u);
+  const saved = () => withWorker(browser, id, 'chrome.storage.local.get("navigator.v1").then(items => items["navigator.v1"])');
+  const before = await saved();
+  assert.equal(before.saved.length, 1);
+  assert.equal(before.anchors.length, 1);
+  assert.equal(before.collections.length, 1);
+  await page.click('button', 'Local data settings');
+  await page.click('button', 'Clear conversation cache');
+  await page.click('.dialog button', 'Clear conversation cache');
+  await expectIncludes(page, '.cache-status', 'cleared for this conversation');
+  assert.equal((await caches())[0].conversationId, 'synthetic-next-virtual');
+  assert.deepEqual(await saved(), before);
+  await page.click('button', 'Local data settings');
+  await page.click('button', 'Delete all saved data');
+  await page.click('.dialog button', 'Delete all saved data');
+  await expectIncludes(page, '.activity', 'All Navigator data was deleted');
+  assert.deepEqual(await caches(), []);
+  assert.deepEqual(await withWorker(browser, id, 'chrome.storage.local.get(null)'), {});
+  assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
+
+test('Chrome sandbox warnings distinguish a blank Navigator frame from a blocked script attempt', { timeout: 26000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[\da-z]+$/iu);
+  const browser = new Browser(profile);
+  const requests = [];
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const version = await browser.send('Browser.getVersion');
+  const id = await load(browser);
+  const page = await Page.create(browser, fixtures, requests,
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-src 'self'");
+  const warnings = [];
+  browser.on('Log.entryAdded', ({ entry }, session) => {
+    if (session === page.sessionId && /Blocked script execution.*sandboxed/u.test(entry.text)) warnings.push(entry.text);
+  });
+  await page.send('Log.enable');
+  await page.navigate(A);
+  await page.trigger(id);
+  await expectIncludes(page, '.list', 'Repeated question');
+  assert.deepEqual(await page.surface(function () {
+    const frame = this.querySelector('iframe');
+    return { sandbox: frame.getAttribute('sandbox'), url: frame.contentDocument.URL,
+      source: frame.hasAttribute('src') || frame.hasAttribute('srcdoc'),
+      scripts: frame.contentDocument.scripts.length };
+  }), { sandbox: 'allow-same-origin allow-forms', url: 'about:blank', source: false, scripts: 0 });
+  assert.deepEqual(warnings, [], 'clean Navigator activation');
+  await page.evaluate(`(() => {
+    const frame = document.createElement('iframe');
+    frame.id = 'sandbox-control';
+    frame.setAttribute('sandbox', 'allow-same-origin allow-forms');
+    document.body.append(frame);
+    const marker = frame.contentDocument.createElement('script');
+    marker.textContent = 'document.body.dataset.sandboxProbe = "executed"';
+    frame.contentDocument.body.append(marker);
+  })()`);
+  await until(() => warnings.some((warning) => warning.includes("'about:blank'") && warning.includes('allow-scripts')),
+    'sandbox warning from the synthetic host script attempt');
+  assert.equal(await page.evaluate('!!document.querySelector("#sandbox-control").contentDocument.body.dataset.sandboxProbe'), false);
+  t.diagnostic(version.product + ': sandbox warning reproduced by a synthetic host script attempt, absent at clean activation');
   assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
 });
 

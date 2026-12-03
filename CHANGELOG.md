@@ -1,12 +1,20 @@
 # Changelog
 
-## 1.1.2 — pending live acceptance of Phases 2 and 3
+## 1.1.3
+
+- Retain discovered prompts and scan coverage in a session cache scoped to the tab and conversation. Toolbar reactivation restores it after closing Navigator or refreshing ChatGPT.
+- Add a cache status and a confirmed conversation-only clear action. Confirmed full reset also removes all session caches. Expiration, tab-close cleanup, size limits, and write ordering preserve useful discoveries.
+- Investigate the sandbox warning in Chrome. Clean activation emitted no warning. A synthetic host script attempt with the same sandbox policy reproduced the warning and was blocked. The live warning's source remains unconfirmed. The iframe sandbox and editor isolation are unchanged.
+- Keep existing permissions, local data schema, and saved items.
+
+## 1.1.2 — accepted on authenticated ChatGPT
 
 - Modern virtualized conversations retain previously discovered prompts in memory. Search, favorites, and collections work for unmounted prompts.
 - Added a user-triggered, cancellable full-conversation scan with overlapping viewport steps, progress, and reading-position restoration.
 - Added bounded remount navigation for exact saved prompts and anchors. Modern Smart Anchors resolve verified response IDs, recognize DIL components, and preserve explicit text ranges across editor focus.
 - Kept the Phase 1 modern DOM support, legacy workflows, existing permissions, local storage format, isolated editors, and left-side layout.
 - Added offline browser coverage through a synthetic timeline that mounts, removes, and recycles real DOM nodes.
+- The user verified scanning, accumulated indexing, remount navigation, favorites, collections, anchor saving and exact jumps, keyboard isolation, and left placement on authenticated ChatGPT.
 
 ### Phase 1 — accepted on authenticated ChatGPT
 

@@ -3,7 +3,7 @@ import { record } from '../security/validation';
 import { isSavedKey } from '../security/anchors';
 import { parseState, type Mutation, type State } from '../storage/model';
 
-async function request(payload: Request): Promise<unknown> {
+export async function request(payload: Request): Promise<unknown> {
   const response = await chrome.runtime.sendMessage({ ...payload, channel: CHANNEL });
   if (!record(response) || response.ok !== true) throw new Error('Navigator request failed');
   return response.value;

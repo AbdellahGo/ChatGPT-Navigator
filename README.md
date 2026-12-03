@@ -1,4 +1,4 @@
-# ChatGPT Navigator 1.1.2 — Phases 2 and 3, pending live acceptance
+# ChatGPT Navigator 1.1.3
 
 ChatGPT Navigator gives long ChatGPT conversations a searchable index of your messages. Jump back to a prompt, star it for later, or use Smart Anchors to bookmark a specific place in a response. It runs locally in Chrome and activates when you click its toolbar icon.
 
@@ -11,7 +11,7 @@ ChatGPT Navigator gives long ChatGPT conversations a searchable index of your me
 
 The production folder is ready to load. Installation from that folder requires Chrome 106 or newer. Building from source requires Node.js 22 or newer.
 
-**Upgrading** — Keep the installed extension and the same **dist** folder. Use the current 1.1.2 build there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.2 keeps that schema.
+**Upgrading** — Keep the installed extension and the same **dist** folder. Use the current 1.1.3 build there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.3 keeps that schema.
 
 ## Use the navigator
 
@@ -21,7 +21,7 @@ The production folder is ready to load. Installation from that folder requires C
 - **Collections** groups saved prompts and Smart Anchors. Use an item's folder button to add it to multiple collections. Deleting a collection keeps anchors, starred favorites, and memberships in other collections.
 - The toolbar has **Refresh message index** and **Scroll to top of conversation**. Drag Navigator's right edge to resize the left-side panel. You can also focus the edge with **Tab** and use the arrow keys, **Home**, or **End**. The default width is 400 px. Available viewport space can constrain the 300–550 px preference.
 - On a wide viewport Navigator docks beside the native navigation rail and reserves space for the conversation and composer. At narrow widths it uses a smaller overlay above the composer. Collapse or close Navigator to release its reserved space.
-- Collapse the sidebar to keep its launcher on screen, or close it to stop observation. Click the extension icon again to reopen it. The shield button opens **Local data**, including the confirmed action to delete your saved data.
+- Collapse the sidebar to keep its launcher on screen, or close it to stop observation. Click the extension icon again to reopen it. The shield button opens **Local data**, including confirmed actions to clear the conversation cache or delete all saved data.
 
 Chrome stores favorites, anchors, collections, and display preferences in the current profile. Extension local storage is unencrypted by default. Saving a prompt stores a preview of up to 180 UTF-16 code units, its locator, conversation reference, and creation time.
 
@@ -40,19 +40,29 @@ On the modern layout, Smart Anchors check the response’s selection or DIL iden
 
 Choose **All messages → Scan full conversation** to start a foreground traversal. Navigator saves your reading position, goes to the start, and scrolls through overlapping windows. It updates the number of discovered prompts and estimates progress from the current scroll range. **Cancel scan** keeps what was discovered and returns to your reading position when possible. Switching conversations or closing Navigator stops the operation.
 
-Scan stops after up to 400 positions or about 105 seconds. A completed traversal report means it reached the end of the available scroll range. The discovered count can omit content that ChatGPT did not render. Stalled loading, uncovered windows, and limits produce a partial-coverage status. The accumulated index and approximate positions stay in memory and clear when you switch conversations or close the sidebar.
+Scan stops after up to 400 positions or about 105 seconds. A completed traversal report means it reached the end of the available scroll range. The discovered count can omit content that ChatGPT did not render. Stalled loading, uncovered windows, and limits produce a partial-coverage status.
 
 You can search, star, and collect a discovered prompt while its DOM element is unmounted. Opening it uses its approximate position as a hint and checks its stable ID before jumping. A saved favorite or anchor can also initiate a bounded search after a reload or Chrome restart. A jump can fail when the search limit is reached, the branch has changed, or ChatGPT no longer renders the target.
 
 Opening a saved prompt or anchor from another conversation navigates the current tab to the saved ChatGPT URL. **Click the extension icon again after the page loads** to continue the jump. A refresh also requires a click to activate the new document.
 
+## Session cache
+
+Navigator retains discovered prompt text, stable prompt and turn IDs, ordering, approximate positions, and scan coverage in Chrome's extension session storage. Closing with **X** stops observation and scanning and flushes pending discoveries for the current conversation. Click the toolbar icon again to restore the cache in that tab. After a ChatGPT refresh, click the toolbar icon to restore it for the new document. Each tab and conversation has its own cache.
+
+The status under the toolbar shows the cached count, whether it was restored, the last update, and any partial coverage. Records expire 24 hours after their last meaningful update and are pruned on cache access or tab closure. Chrome clears session storage on browser restart or when the extension is reloaded, disabled, or updated. The cache allows up to 2 MiB per record and 6 MiB total, with at most 128 conversation records and 8,000 stable prompts per record. An oversized or quota-rejected update leaves the prior cache available when one exists. Uncached discoveries remain searchable until Navigator closes.
+
+**Clear conversation cache** removes the session cache for the open conversation in this tab. The currently mounted prompts remain visible. Favorites, anchors, collections, and preferences are stored separately and survive cache removal and browser restarts. **Delete all saved data** clears those items and every Navigator cache. The temporary cache can hold complete user-prompt text. See [SECURITY.md](docs/SECURITY.md) for the data boundary.
+
 ## Live acceptance and structural diagnosis
 
-1. Reload Navigator in **chrome://extensions**, refresh a long ChatGPT conversation, and activate it again. Start near the bottom, scroll upward, and search for a prompt you previously saw. Confirm the result stays in the list and the jump highlights that exact prompt.
-2. Start **Scan full conversation** from a recognizable reading position. Cancel once and check that newly found prompts remain searchable and your reading position returns. Then run a full scan and check the final coverage status and reading position.
-3. Star an unmounted prompt, add it to a collection, and restart Chrome. Reopen the conversation, activate Navigator, and open the saved prompt.
-4. Save anchors on a heading, a table or diagram, and a text selection. Scroll far enough to unmount their turns, then open the anchors and check the exact highlights. Try the same operation from another conversation and reactivate Navigator on the destination page.
-5. Check that the left dock and isolated editors still work. Type in the search field and a collection dialog and confirm the native composer stays unchanged.
+The user accepted 1.1.2 scanning, unmounted jumps, Smart Anchors, saved items, and the isolated sidebar on authenticated ChatGPT.
+
+1. Reload Navigator in **chrome://extensions**, refresh a long ChatGPT conversation, and activate it. Run **Scan full conversation** and wait for the cache count to appear. Close with **X**, click the toolbar icon, and confirm the restored count and search results.
+2. Refresh the ChatGPT page and click the toolbar icon again. Open a cached prompt that was off-screen and confirm Navigator remounts it and highlights the exact original prompt. Cancel another scan and confirm it returns to your reading position and keeps useful discoveries.
+3. Switch conversations in the same tab, then return. Confirm each conversation sees its own cache. Open the same conversation in another tab and check that it builds its own cache.
+4. Save a favorite and an anchor. Use **Local data → Clear conversation cache** and confirm that the cache is removed and those entries remain. Scan again, restart Chrome, and reactivate Navigator. Confirm that it starts from mounted prompts and your saved items still open.
+5. Type in the search field or a collection editor and confirm the ChatGPT composer stays unchanged. If Chrome reports the sandbox warning again, record the warning and source location. Keep conversation text and identifiers private.
 
 If the symptoms remain, open the affected tab's **DevTools → Sources → Snippets** after the messages are visible. Create a snippet from the local **scripts/dom-diagnostic.js** file, run it, and copy only its returned object. For a focus check, start it after focusing the affected field if the console preserves page focus. The report consists of structural counts, marker and visibility flags, identifier presence, and a focus category. It excludes message content, raw IDs, URLs, credentials, and page HTML. The raw snapshot should stay local.
 

@@ -1,8 +1,10 @@
 import { conversation, isChatPage, type Conversation } from '../security/validation';
+import type { CacheSnapshot } from '../security/session-cache';
 import type { SavedAnchor } from '../security/anchors';
 import { type Mutation, type SavedMessage } from '../storage/model';
 import { Sidebar } from '../components/sidebar';
 import { changeSaved, openConversation, pendingMessage, savedState } from './client';
+import { clearConversationCache, ConversationCache } from './conversation-cache';
 import {
   anchorProblem, conversationArea, conversationLoading, hasRenderedMessageMarker, readConversation, theme, type RenderedMessage,
   scrollContainer, selectionRange, virtualizedTimeline, visibleTurnInViewport,
@@ -19,10 +21,10 @@ interface Instance {
 }
 const slot = globalThis as typeof globalThis & { __chatGptNavigatorInstance?: Instance };
 
-function sameIndex(a: IndexedMessage[], b: IndexedMessage[]): boolean {
+function sameIndex(a: IndexedMessage[], b: IndexedMessage[], compareElements = true): boolean {
   return a.length === b.length && a.every((message, index) => {
     const other = b[index];
-    return !!other && message.element === other.element && message.key === other.key && message.text === other.text &&
+    return !!other && (!compareElements || message.element === other.element) && message.key === other.key && message.text === other.text &&
       message.turnId === other.turnId && message.messageId === other.messageId;
   });
 }
@@ -55,12 +57,38 @@ function start(): void {
   let routeVersion = 0;
   let notice = '';
   let operation: Operation | undefined;
+  let cache: ConversationCache | undefined;
+  let cacheTimer: ReturnType<typeof setTimeout> | undefined;
+  let coverage: CacheSnapshot['coverage'] = 'partial';
+  let dirty = false;
+  let saving: Promise<void> | undefined;
+  let applyingCache = false;
+  let clearing = false;
+  let resetting = false;
+  let closing = false;
+  let reopen = false;
   const navigator = new Navigation((key) => panel.setActive(key), (rect) => panel.drawAnchorOutline(rect, true));
   const panel = new Sidebar({
     close: () => {
+      if (closing) return;
+      scan();
+      if (life.signal.aborted) return;
+      closing = true;
+      if (operation?.scanning) coverage = 'partial';
       operation?.restoreBeforeClose?.();
+      endOperation();
+      selection.stop();
+      const finish = () => {
+        stopCache();
+        if (slot.__chatGptNavigatorInstance === handle) delete slot.__chatGptNavigatorInstance;
+        if (reopen) start();
+      };
+      const flush = flushCache();
       life.abort();
+      if (flush) void flush.finally(finish);
+      else finish();
     },
+    clearCache: clearCurrentCache,
     refresh: () => {
       if (operation) return;
       clearNotice();
@@ -135,14 +163,20 @@ function start(): void {
     useAnchorTarget: () => selection.useHighlighted(),
     useAnchorText: () => selection.useText(),
     write: async (mutation: Mutation) => {
-      if (life.signal.aborted) return false;
+      if (life.signal.aborted || closing || resetting) return false;
       const current = ++revision;
+      if (mutation.action === 'reset') {
+        resetting = true;
+        operation?.restoreBeforeClose?.();
+        endOperation();
+        stopCache();
+      }
       try {
         const state = await changeSaved(mutation);
         if (!life.signal.aborted && current === revision) {
           panel.updateState(state);
           if (mutation.action === 'reset') {
-            endOperation();
+            discardCachedRows('Session caches cleared.');
             selection.stop();
             clearSelection();
             navigator.clearHighlight();
@@ -159,6 +193,8 @@ function start(): void {
           void refreshState();
         }
         return false;
+      } finally {
+        if (mutation.action === 'reset') resetting = false;
       }
     },
   }, life.signal);
@@ -179,10 +215,91 @@ function start(): void {
 
   const handle: Instance = {
     reveal: () => {
-      panel.reveal();
+      if (closing) reopen = true;
+      else panel.reveal();
     },
   };
   slot.__chatGptNavigatorInstance = handle;
+
+  function cancelCacheTimer(): void {
+    if (cacheTimer !== undefined) clearTimeout(cacheTimer);
+    cacheTimer = undefined;
+  }
+
+  function stopCache(): void {
+    cancelCacheTimer();
+    cache?.stop();
+    cache = undefined;
+    saving = undefined;
+    dirty = false;
+    coverage = 'partial';
+  }
+
+  function createCache(route: Conversation): ConversationCache {
+    const version = routeVersion;
+    return new ConversationCache(route,
+      () => (!life.signal.aborted || closing) && routeVersion === version && conversation(location.href)?.url === route.url,
+      (snapshot) => {
+        if (clearing || resetting || closing) return;
+        usesVirtualization ||= snapshot.virtualized;
+        const cached = new Map(snapshot.rows.map((row) => [row.key, row]));
+        const newRows = index.snapshot().some((row) => {
+          const prior = cached.get(row.key);
+          return !prior || prior.text !== row.text || prior.turnId !== row.turnId;
+        });
+        if (!operation?.scanning) coverage = newRows ? 'partial' : snapshot.coverage;
+        index.restore(snapshot.rows, route.id);
+        applyingCache = true;
+        scan();
+        applyingCache = false;
+        if (newRows) scheduleCache();
+        else if (!operation && !saving && snapshot.virtualized) {
+          dirty = false;
+          cancelCacheTimer();
+        }
+      },
+      (message) => { if (!closing) panel.setCacheStatus(message); });
+  }
+
+  function flushCache(): Promise<void> | undefined {
+    cancelCacheTimer();
+    if (!dirty || !chat || clearing || resetting || outgoingBlocked) return saving;
+    dirty = false;
+    cache ??= createCache(chat);
+    const task = cache.write({ rows: index.snapshot(), coverage, virtualized: usesVirtualization });
+    saving = task;
+    void task.then(() => { if (saving === task) saving = undefined; });
+    return task;
+  }
+
+  function scheduleCache(): void {
+    if (!chat || clearing || resetting) return;
+    dirty = true;
+    if (closing || operation?.scanning || cacheTimer !== undefined) return;
+    cacheTimer = setTimeout(() => { void flushCache(); }, 800);
+  }
+
+  function discardCachedRows(status: string): void {
+    stopCache();
+    index.clear();
+    panel.setCacheStatus(status);
+    applyingCache = true;
+    scan();
+    applyingCache = false;
+  }
+
+  async function clearCurrentCache(): Promise<boolean> {
+    if (!chat || operation || closing || clearing || resetting) return false;
+    const version = routeVersion;
+    clearing = true;
+    stopCache();
+    const removed = await clearConversationCache(chat);
+    if (version !== routeVersion || life.signal.aborted) return false;
+    clearing = false;
+    if (removed) discardCachedRows('Session cache cleared for this conversation.');
+    else panel.setCacheStatus('Could not clear the session cache. Try again.');
+    return removed;
+  }
 
   function setNotice(message: string): void {
     notice = message;
@@ -208,7 +325,7 @@ function start(): void {
   }
 
   function beginScan(): Promise<void> | undefined {
-    if (operation || life.signal.aborted) return;
+    if (operation || life.signal.aborted || clearing || resetting || closing) return;
     scan();
     const area = conversationArea(document);
     const scroller = scrollContainer(area);
@@ -220,6 +337,7 @@ function start(): void {
     clearSelection();
     navigator.clearHighlight();
     setNotice('Starting conversation scan…');
+    cancelCacheTimer();
     let gaps = false;
     return runOperation(scroller, true, (session) => scanConversation(session, (progress) => {
       const root = anchorArea();
@@ -229,6 +347,9 @@ function start(): void {
       const summary = result === 'cancelled' ? 'Scan cancelled · partial coverage'
         : result === 'end' && !gaps ? 'Traversal reached the end' : 'Scan stopped · partial coverage';
       setNotice(summary + ' · ' + messages.length + ' prompts discovered');
+      coverage = result === 'end' && !gaps ? 'traversed' : 'partial';
+      dirty = true;
+      void flushCache();
     });
   }
 
@@ -288,6 +409,10 @@ function start(): void {
         } else if (!life.signal.aborted && routeVersion === route && conversation(location.href)?.url === url) {
           setNotice(scanning ? 'Scan stopped · conversation layout changed · partial coverage'
             : 'Could not continue the jump after the conversation layout changed.');
+          if (scanning) {
+            coverage = 'partial';
+            scheduleCache();
+          }
         }
       }
     }
@@ -380,6 +505,9 @@ function start(): void {
     const next = conversation(currentUrl);
     if (next?.url === chat?.url && routeVersion > 0) return false;
     routeVersion += 1;
+    stopCache();
+    clearing = false;
+    panel.setCacheStatus('');
     endOperation();
     selection.stop();
     if (chat?.id && next?.id !== chat.id) {
@@ -396,10 +524,15 @@ function start(): void {
     index.clear();
     lastRendered = [];
     panel.updateIndex(chat, messages, true);
+    if (chat && !resetting) {
+      cache = createCache(chat);
+      cache.load();
+    }
     return true;
   }
 
   function scan(): void {
+    if (closing) return;
     syncRoute();
     if (life.signal.aborted) return;
     const area = conversationArea(document);
@@ -418,7 +551,13 @@ function start(): void {
     mounted = index.build(rendered, chat?.id ?? 'unsaved');
     const timeline = virtualizedTimeline(area);
     usesVirtualization ||= !!timeline;
-    const updated = usesVirtualization && chat ? index.merge(mounted, timeline ?? scrollContainer(area)) : mounted;
+    const updated = chat ? index.merge(mounted, timeline ?? scrollContainer(area), usesVirtualization) : mounted;
+    const stable = (rows: IndexedMessage[]) => rows.filter((row) => row.messageId || row.turnId);
+    if (chat && !clearing && !resetting && !applyingCache && !sameIndex(stable(messages), stable(updated), false)) {
+      if (!operation?.scanning) coverage = 'partial';
+      scheduleCache();
+    }
+    if (dirty && !outgoingBlocked && !operation?.scanning && !applyingCache) scheduleCache();
     panel.setContext(updated.length ? usesVirtualization
       ? mounted.length + ' mounted · ' + updated.length + ' discovered in this tab' : '' : !area ? 'No conversation root was detected.' :
       conversationLoading(document) ? 'The conversation is still loading. Wait for the messages, then refresh if needed.' : '');
@@ -450,6 +589,7 @@ function start(): void {
   }
 
   life.signal.addEventListener('abort', () => {
+    if (!closing) stopCache();
     endOperation();
     selection.stop();
     navigator.close();
@@ -459,7 +599,7 @@ function start(): void {
     index.clear();
     lastRendered = [];
     outgoing = new WeakMap();
-    if (slot.__chatGptNavigatorInstance === handle) delete slot.__chatGptNavigatorInstance;
+    if (!closing && slot.__chatGptNavigatorInstance === handle) delete slot.__chatGptNavigatorInstance;
   }, { once: true });
   const appearance = () => panel.setTheme(theme(document));
   appearance();
