@@ -1,4 +1,4 @@
-# Project state for 1.1.3
+# Project state for 1.1.4
 
 ## Delivered
 
@@ -38,6 +38,29 @@ The modern path uses the user bubble within its accepted-prompt and virtualized-
 
 **Acceptance:** The user accepted Phase 1 on authenticated ChatGPT at commit cdeef917bda7613f3ad0618576227a12fd689a24. The user also accepted 1.1.2 at commit c61f8c1ef7fa50f884cb1900d50e514e4503622e on authenticated ChatGPT, including full scans, index retention while scrolling, unmounted navigation, favorites and collections, anchor selection and precise jumps, keyboard isolation, and left placement.
 
+## 1.1.4 Smart Jump
+
+The user accepted 1.1.3 scanning, accumulated indexing, cache restoration, favorites, collections, element-based Smart Anchors, and precise navigation on authenticated ChatGPT. Selected-text anchoring remains unreliable in that environment.
+
+Previously, a missed probe invoked a walk beginning at scroll position zero. The visit could finish after 165 ms of quiet and had a 480 ms ceiling. Rebasing chronological order also overwrote unmounted prompts’ measured positions. These are confirmed implementation behaviors. The user's live layout and mount delays were not instrumented.
+
+Ordinary jumps now check the current DOM, then probe near the target and use observed IDs and chronological neighbors to narrow the search. Discovery uses instant scrolling and abortable DOM observation. The quick path allows seven probes and a 5.5-second budget before reading-position restoration. **Search entire conversation** starts the separate bounded walk. Session cache schema 1 remains compatible. Positions restored from earlier versions can include rebased estimates until the target is observed again.
+
+### Controlled Chrome measurements
+
+One run in Chrome 158.0.8127.88 used 14 synthetic turns that unmount and recycle DOM nodes. Elapsed time includes the test driver's sidebar click and detection of the exact highlight. Probe counts are instant discovery scroll requests and exclude the final navigation animation.
+
+| Target condition | Elapsed | Probes |
+| --- | ---: | ---: |
+| Mounted | 20 ms | 0 |
+| Nearby unmounted | 177 ms | 1 |
+| Mount delayed 730 ms | 814 ms | 1 |
+| One turn grew by 2,700 px | 1,466 ms | 2 |
+| Restored stale hint, target below current window | 2,789 ms | 4 |
+| Restored stale hint, target above current window | 1,418 ms | 2 |
+
+Type checking, 21 unit and artifact tests, all 37 browser test entries, and the production build passed. The browser test checked cancellation and reading-position recovery, replacement jumps, duplicate IDs, and explicit deep search. Existing coverage exercised saved element anchors, session restoration, and keyboard isolation. Live Smart Jump timing remains unmeasured.
+
 ## 1.1.3 findings
 
 Closing Navigator destroyed the only accumulated index. The close action now cancels active work, submits an immutable snapshot when a write is pending, and tears down the sidebar immediately. The next activation in the same tab reloads its snapshot and reconciles it with the current DOM. Chrome session storage loses its cache on a browser restart or extension reload. Pending responses are scoped to the route and writer generation.
@@ -56,6 +79,6 @@ The existing sandboxed about:blank frame showed no script attempt or warning dur
 
 ## Remaining verification
 
-- Run the 1.1.3 cache checklist in the README on authenticated ChatGPT and record any recurring sandbox warning. Exact ordering between disjoint windows remains an estimate until stable observations overlap. A pass through the scroll range can still miss a prompt that the host never mounts.
+- Run the 1.1.4 Smart Jump checklist in the README on authenticated ChatGPT, including jumps after the host has unmounted nearby turns. Exact ordering between disjoint windows remains an estimate until stable observations overlap. A pass through the scroll range can still miss a prompt that the host never mounts.
 - Test older supported Chrome versions and assistive technologies separately.
 

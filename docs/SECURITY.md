@@ -1,4 +1,4 @@
-# Security and privacy review for 1.1.3
+# Security and privacy review for 1.1.4
 
 ## Activation and permissions
 
@@ -47,6 +47,12 @@ A disposable Chrome 158 profile recorded no matching security warning and contai
 
 The raw DOM snapshots are git-ignored and outside the build inputs. The modern user index uses accepted-prompt and turn markers. Scan and remount are bounded and user-triggered. Assistant text is outside ordinary indexing. The modern anchor path processes assistant content only for explicit selection and target verification. The separate local diagnostic script reports counts, focus categories, and flag presence. It has no network operations and does not report message content or raw IDs.
 
+## Smart Jump boundaries
+
+The quick search starts with a user-selected target. Its temporary observer samples rendered prompts and retries the requested locator during a bounded wait. Reading position, measured geometry, chronological order, and cached hints guide scrolling. Final navigation requires a verified prompt identity or the existing exact anchor resolver. Duplicate mounted IDs and ambiguous anchors produce an unavailable status. Only a separate user action starts a search from the beginning after a quick miss.
+
+Each search shares the existing operation controller and document/route checks. Cancellation, sidebar closure, or a replacement navigation disconnects the target wait and clears its timers. Performance counters exist only in the synthetic Chrome test driver. The production scripts use existing storage formats, permissions, and the isolated editor sandbox.
+
 ## Audit results
 
 - Reviewed application source, packaged scripts, manifest, and production assets. Runtime has zero dependencies. The pinned development dependency is the TypeScript compiler, which is outside the production package.
@@ -73,7 +79,9 @@ The raw DOM snapshots are git-ignored and outside the build inputs. The modern u
 
 The 1.1.1 baseline passed strict TypeScript, the production build, 15 unit and artifact tests, and 19 browser scenarios. Phase 1 passed 15 unit and artifact tests and 23 Chrome browser scenarios. The Phases 2 and 3 build passed strict TypeScript, the production build, 15 unit and artifact tests, and 29 Chrome browser scenarios. The modern fixtures are sanitized synthetic markup. The recycling fixture verifies that scanning alone creates no local storage record, and that exact saved targets can be found after restart. All browser checks use disposable profiles. The keyboard regression ran under a synthetic page policy with both script and frame sources disabled. The restricted Windows runner required Chrome's **--no-sandbox** flag for tests. The production extension needs no browser flags.
 
+Version 1.1.4 passed strict TypeScript, 21 unit and artifact tests, and all 37 unpacked Chrome test entries. The recycling fixture checked duplicate identity rejection, cancellation, replacement requests, and explicit deep-search initiation. Browser performance instrumentation ran only in the disposable test profile.
+
 Version 1.1.3 passed strict TypeScript, the production build, 21 unit and artifact tests, and 36 browser test entries (31 scenarios and five suite groups) on Chrome 158. Cache expiry, quota rejection, and stale writer handling were verified with a controlled storage adapter. Close and reopen, page refresh, exact cached jumps, tab and route isolation, both clearing actions, sandbox diagnostics, and previous editor and anchor behavior were exercised in the unpacked browser extension.
 
-The user verified all three 1.1.2 phases on authenticated ChatGPT. Authenticated 1.1.3 acceptance, older Chrome versions, screen-reader behavior, and independent security testing remain outside this run. Builds used the installed TypeScript 5.9.3 compiler.
+The user verified all three 1.1.2 phases on authenticated ChatGPT. The user also accepted 1.1.3 on authenticated ChatGPT. Authenticated 1.1.4 performance measurements, older Chrome versions, screen-reader behavior, and independent security testing remain outside this run. Builds used the installed TypeScript 5.9.3 compiler.
 

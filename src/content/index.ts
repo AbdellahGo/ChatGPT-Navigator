@@ -1,4 +1,4 @@
-import { conversation, isChatPage, type Conversation } from '../security/validation';
+import { conversation, isChatPage, type Conversation, type Locator } from '../security/validation';
 import type { CacheSnapshot } from '../security/session-cache';
 import type { SavedAnchor } from '../security/anchors';
 import { type Mutation, type SavedMessage } from '../storage/model';
@@ -14,7 +14,7 @@ import { Navigation } from './navigation';
 import { observeConversation } from './observer';
 import { resolveAnchor } from './anchors/locator';
 import { AnchorSelection } from './anchors/selection';
-import { restoreReadingPosition, scanConversation, seekConversation, type ScrollSession, type TraversalResult } from './traversal';
+import { restoreReadingPosition, scanConversation, searchEntireConversation, seekConversation, type ScrollSession, type TraversalResult } from './traversal';
 
 interface Instance {
   reveal(): void;
@@ -57,6 +57,7 @@ function start(): void {
   let routeVersion = 0;
   let notice = '';
   let operation: Operation | undefined;
+  let retryJump: (() => void) | undefined;
   let cache: ConversationCache | undefined;
   let cacheTimer: ReturnType<typeof setTimeout> | undefined;
   let coverage: CacheSnapshot['coverage'] = 'partial';
@@ -104,8 +105,13 @@ function start(): void {
     cancelScan: () => {
       if (operation?.scanning) operation.controller.abort();
     },
+    jumpAction: () => {
+      if (operation && !operation.scanning) operation.controller.abort();
+      else retryJump?.();
+    },
     jump: (message) => {
-      if (operation) return;
+      if (operation?.scanning) return;
+      endOperation();
       selection.stop();
       clearSelection();
       clearNotice();
@@ -113,24 +119,25 @@ function start(): void {
       if (life.signal.aborted || message.conversationId !== (chat?.id ?? 'unsaved')) return;
       const resolve = () => {
         const target = mounted.find((item) => item.key === message.key && (message.locator || item.text === message.text));
+        if (ambiguousPrompt(message.locator)) return 'ambiguous' as const;
         if (!target || !navigator.jump(target)) return false;
-        clearNotice();
+        foundTarget();
         return true;
       };
-      if (resolve()) return;
+      setNotice('Jumping to message…');
+      const direct = resolve();
+      if (direct === 'ambiguous') return setNotice('Target unavailable. Multiple matches were found.');
+      if (direct) return;
       const scroller = virtualizedTimeline(anchorArea());
       if (!scroller || (message.locator?.kind !== 'message' && message.locator?.kind !== 'turn')) {
         setNotice('That message is not currently mounted. Scroll until it appears, then select it again.');
         return;
       }
-      const hint = messages.find((item) => item.key === message.key)?.position ?? message.position;
-      setNotice('That message is not currently mounted. Looking for its exact prompt.');
-      void runOperation(scroller, false, (session) => seekConversation(session, hint, resolve), () => {
-        setNotice('Message unavailable. Its exact identifier could not be found in the visited windows.');
-      });
+      smartJump(scroller, message.key, resolve);
     },
     open: (item) => {
-      if (operation) return;
+      if (operation?.scanning) return;
+      endOperation();
       selection.stop();
       clearSelection();
       const here = 'favorite' in item ? item.conversationId === chat?.id : item.url === chat?.url;
@@ -311,6 +318,8 @@ function start(): void {
   }
 
   function clearSelection(): void {
+    retryJump = undefined;
+    panel.setJumpAction();
     selected = undefined;
     if (pendingTimer !== undefined) clearTimeout(pendingTimer);
     pendingTimer = undefined;
@@ -402,6 +411,7 @@ function start(): void {
       if (operation === active) {
         const report = current();
         operation = undefined;
+        if (!scanning) panel.setJumpAction();
         if (scanning && !life.signal.aborted) panel.setScanning(false);
         if (report) {
           scan();
@@ -423,6 +433,55 @@ function start(): void {
       ? conversationArea(document) : null;
   }
 
+  function ambiguousPrompt(locator: Locator | undefined): boolean {
+    if (!locator || locator.kind === 'text') return false;
+    return lastRendered.filter((row) =>
+      (locator.kind === 'message' ? row.messageId : row.turnId) === locator.id).length > 1;
+  }
+
+  function foundTarget(): void {
+    setNotice('Target found.');
+    if (usesVirtualization) scheduleCache();
+  }
+
+  function smartJump(scroller: HTMLElement, key: string | undefined, resolve: () => boolean | 'ambiguous'): void {
+    const route = chat?.url;
+    const search = (deep: boolean) => {
+      if (operation || !route || conversation(location.href)?.url !== route || !scroller.isConnected) return;
+      retryJump = undefined;
+      panel.setJumpAction('Cancel search');
+      setNotice(deep ? 'Searching entire conversation…' : 'Loading target… Message is not currently mounted.');
+      const known = messages.map(({ key, ordinal, position }) => ({ key, ordinal, ...(position ? { position } : {}) }));
+      let ambiguous = false;
+      const inspect = () => {
+        const match = resolve();
+        if (match === 'ambiguous') {
+          ambiguous = true;
+          operation?.controller.abort();
+        }
+        return match === true;
+      };
+      const observedRows = () => {
+        const byKey = new Map(messages.map((row) => [row.key, row]));
+        return mounted.flatMap(({ key }) => byKey.get(key) ?? []);
+      };
+      void runOperation(scroller, false, (session) => deep
+        ? searchEntireConversation(session, inspect)
+        : seekConversation(session, known.find((item) => item.key === key), known,
+          observedRows, inspect, () => setNotice('Searching nearby…')), (result) => {
+        if (ambiguous) setNotice('Target unavailable. Multiple matches were found.');
+        else if (result === 'cancelled') setNotice('Search cancelled.');
+        else if (deep) setNotice('Target unavailable.');
+        else {
+          setNotice('Could not locate this message quickly.');
+          retryJump = () => search(true);
+          panel.setJumpAction('Search entire conversation');
+        }
+      });
+    };
+    search(false);
+  }
+
   function waitFor(message: SavedMessage | SavedAnchor): void {
     if (operation) return;
     clearSelection();
@@ -433,26 +492,32 @@ function start(): void {
     const scroller = virtualizedTimeline(area);
     if (scroller) {
       const prompt = 'favorite' in message;
-      const resolve = prompt ? trySelection : () => {
-        const target = resolveAnchor(anchorArea(), chat, message);
-        if (typeof target !== 'object' || !navigator.jumpTo(target.element, target.range)) return false;
-        clearSelection();
-        clearNotice();
+      selected = undefined;
+      const resolve = () => {
+        if (prompt) {
+          const target = resolveSaved(message, chat?.id, mounted);
+          if (ambiguousPrompt(message.locator)) return 'ambiguous' as const;
+          if (!target || !navigator.jump(target)) return false;
+        } else {
+          const target = resolveAnchor(anchorArea(), chat, message);
+          if (target === 'ambiguous') return 'ambiguous' as const;
+          if (typeof target !== 'object' || !navigator.jumpTo(target.element, target.range)) return false;
+        }
+        foundTarget();
         return true;
       };
-      if (resolve()) return;
+      const direct = resolve();
+      if (direct === 'ambiguous') return setNotice('Target unavailable. Multiple matches were found.');
+      if (direct) return;
       if (!prompt || message.locator.kind !== 'text') {
         const turnId = prompt && message.locator.kind === 'turn' ? message.locator.id
           : !prompt ? message.locator.owner.turnId : undefined;
-        const hint = messages.find((item) => item.key === message.key || (turnId && item.turnId === turnId))?.position;
-        setNotice(prompt ? 'Looking for the saved message in this conversation.' : 'Looking for the saved anchor in this conversation.');
-        void runOperation(scroller, false, (session) => seekConversation(session, hint, resolve), () => {
-          clearSelection();
-          setNotice(prompt ? 'Saved message unavailable in the visited windows.' : 'Anchor unavailable. Its response and exact target could not be confirmed.');
-        });
+        const row = messages.find((item) => item.key === message.key || (turnId && item.turnId === turnId));
+        smartJump(scroller, row?.key, resolve);
         return;
       }
     }
+    selected = message;
     if (!('favorite' in message)) {
       setNotice('Looking for the saved anchor in this conversation.');
       retryAnchor(message, 0);
@@ -469,6 +534,11 @@ function start(): void {
 
   function trySelection(): boolean {
     if (!selected || !('favorite' in selected)) return false;
+    if (ambiguousPrompt(selected.locator)) {
+      clearSelection();
+      setNotice('Target unavailable. Multiple matches were found.');
+      return true;
+    }
     const target = resolveSaved(selected, chat?.id, mounted);
     if (!target || !navigator.jump(target)) return false;
     clearSelection();

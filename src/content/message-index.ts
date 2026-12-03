@@ -141,11 +141,10 @@ export class MessageIndex {
         continue;
       }
       const estimate = aligned ? rebase(prior.order, overlaps) : prior.order;
-      const position = prior.message.position;
       this.accumulated.set(key, {
         order: estimate,
-        message: { ...prior.message, element: undefined,
-          ...(position && overlaps.length && aligned ? { position: { top: Math.max(0, estimate), extent } } : {}) },
+        // Rebase chronology only. Keep the last physically measured hint intact.
+        message: { ...prior.message, element: undefined },
       });
     }
     for (const [key, entry] of current) {

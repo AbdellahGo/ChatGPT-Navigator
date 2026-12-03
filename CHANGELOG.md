@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.4
+
+- Open mounted targets immediately. Remount unmounted prompts and saved element anchors using bounded position probes, chronological neighbors, and exact target checks after DOM updates.
+- Keep the last measured prompt position separate from rebased ordering estimates. Existing session-cache records remain readable.
+- Offer **Cancel search** and an explicit **Search entire conversation** action after a quick miss. Failed or cancelled searches restore the reading position when possible.
+- Add an unpacked Chrome benchmark for delayed rendering, changed heights, stale hints in both directions, cancellation, and explicit deep search.
+
 ## 1.1.3
 
 - Retain discovered prompts and scan coverage in a session cache scoped to the tab and conversation. Toolbar reactivation restores it after closing Navigator or refreshing ChatGPT.

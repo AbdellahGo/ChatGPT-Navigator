@@ -728,6 +728,7 @@ async function installVirtualizer(page, initial = 1) {
     const text = (index) => 'Fixture prompt ' + String(index + 1).padStart(2, '0');
     const offset = (index) => heights.slice(0, index).reduce((sum, height) => sum + height, 0);
     let timer;
+    let mountDelay = 75;
     let expanded = false;
     let branch = -1;
     let prefix = '';
@@ -782,12 +783,14 @@ async function installVirtualizer(page, initial = 1) {
     }
     function schedule() {
       clearTimeout(timer);
-      timer = setTimeout(render, 75);
+      timer = setTimeout(render, mountDelay);
     }
     scroller.addEventListener('scroll', schedule, { passive: true });
     window.fixtureVirtual = {
       state,
       go: (number) => { scroller.scrollTop = offset(number - 1) + 35; schedule(); },
+      delayMount: (ms) => { mountDelay = ms; },
+      grow: (number, delta) => { heights[number - 1] += delta; render(); },
       branch: (number) => { branch = number - 1; render(); },
       edit: (number, value) => { edits.set(number - 1, value); render(); },
       append: () => { heights.push(499); ids.push('fixture-prompt-' + ((ids.length * 7) % 17)); render(); },
@@ -1364,4 +1367,142 @@ test('V1.1.1 shell, native keyboard and layout regression tests', { timeout: 650
     assert.equal(await page.evaluate('document.querySelector("main").style.paddingLeft'), '12px');
   });
   assert.deepEqual(requests.filter((url) => new URL(url).pathname !== '/favicon.ico'), []);
+});
+
+test('Smart Jump measures exact remounts, directional probes, cancellation and explicit deep search', { timeout: 85000 }, async (t) => {
+  const temp = resolve(tmpdir());
+  const profile = await mkdtemp(join(temp, 'navigator-test-'));
+  assert.match(relative(temp, resolve(profile)), /^navigator-test-[a-z0-9]+$/iu);
+  const browser = new Browser(profile);
+  t.after(async () => {
+    await browser.close();
+    await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  const id = await load(browser);
+  const page = await Page.create(browser, fixtures, []);
+  await page.navigate(VIRTUAL);
+  await installVirtualizer(page, 4);
+  await goVirtual(page, 4);
+  const worlds = [];
+  browser.on('Runtime.executionContextCreated', ({ context }, session) => {
+    if (session === page.sessionId && context.auxData?.type === 'isolated') worlds.push(context.id);
+  });
+  await page.send('Runtime.enable');
+  await page.trigger(id);
+  await page.click('button', 'Scan full conversation');
+  await expectIncludes(page, '.cache-status', 'traversal reached the end');
+  let contextId;
+  for (const candidate of worlds) {
+    const probe = await page.send('Runtime.evaluate', { contextId: candidate, expression: '!!globalThis.__chatGptNavigatorInstance' });
+    if (probe.result.value) contextId = candidate;
+  }
+  assert.ok(contextId);
+  const isolated = async (expression) => {
+    const answer = await page.send('Runtime.evaluate', { contextId, expression, returnByValue: true });
+    assert.ok(!answer.exceptionDetails);
+    return answer.result.value;
+  };
+  // Count actual extension scroll requests in this disposable synthetic document.
+  await isolated(`globalThis.probes = []; const timeline = document.getElementById('scroller');
+    const nativeScroll = timeline.scrollTo.bind(timeline);
+    timeline.scrollTo = options => { if (options.behavior === 'instant') probes.push(options.top); nativeScroll(options); };`);
+  const clickPrompt = async (n) => {
+    const offset = await page.shadow(function (label) {
+      return [...this.querySelectorAll('.jump .excerpt')].findIndex((el) => el.textContent.trim() === label);
+    }, promptLabel(n));
+    assert.ok(offset >= 0);
+    await page.click('.jump', '', offset);
+  };
+  const measure = async (label, n, maxProbes = 7) => {
+    await isolated('probes.length = 0');
+    const start = performance.now();
+    await clickPrompt(n);
+    await expectIncludes(page, '.activity', 'Target found.');
+    await expectJump(page, virtualTarget(n), false);
+    const probes = await isolated('probes.slice()');
+    t.diagnostic(label + ': ' + Math.round(performance.now() - start) + ' ms, ' + probes.length + ' discovery probes');
+    assert.ok(probes.length <= maxProbes);
+    assert.ok(probes.every((top) => top > 0), 'ordinary navigation restarted at the beginning');
+    return probes;
+  };
+  await measure('Mounted', 4, 0);
+  await delay(450);
+  await measure('Nearby unmounted', 7, 2);
+  await delay(450);
+  await page.evaluate('fixtureVirtual.delayMount(730)');
+  await measure('730 ms mount delay', 11, 2);
+  await delay(500);
+  await page.evaluate('fixtureVirtual.delayMount(75); fixtureVirtual.grow(5, 2700)');
+  await goVirtual(page, 13);
+  await delay(250);
+  await measure('Changed height', 7);
+  await delay(500);
+
+  const staleJump = async (from, bias, label) => {
+    await goVirtual(page, from);
+    await delay(200);
+    await page.click('button', 'Close navigator');
+    await until(async () => (await page.roots()).length === 0, 'closed sidebar');
+    await withWorker(browser, id, `(async () => {
+      const entries = await chrome.storage.session.get(null);
+      const [key, record] = Object.entries(entries).find(([key]) => key.startsWith('conversation-cache:'));
+      const row = record.data.snapshot.rows.find(row => row.messageId === ${JSON.stringify(virtualKey(8))});
+      row.position.top = Math.max(100, row.position.top + ${bias});
+      await chrome.storage.session.set({ [key]: record });
+    })()`);
+    await page.trigger(id);
+    await expectIncludes(page, '.cache-status', 'Restored session cache');
+    const probes = await measure(label, 8);
+    assert.ok(probes.length >= 2, 'stale hint needed a directional correction');
+    await delay(500);
+  };
+  await staleJump(2, -2600, 'Stale hint below current window');
+  await staleJump(14, 2400, 'Stale hint above current window');
+
+  await page.evaluate('fixtureVirtual.branch(8)');
+  await goVirtual(page, 12);
+  await delay(250);
+  // Hide an indexed target while preserving its original row in the accumulated index.
+  await page.evaluate('fixtureVirtual.branch(3)');
+  const origin = await page.evaluate('scroller.scrollTop');
+  await clickPrompt(3);
+  await page.click('button', 'Cancel search');
+  await expectIncludes(page, '.activity', 'Search cancelled');
+  assert.ok(Math.abs((await page.evaluate('scroller.scrollTop')) - origin) < 10);
+
+  await clickPrompt(1);
+  await clickPrompt(12);
+  await expectIncludes(page, '.activity', 'Target found.');
+  await expectJump(page, virtualTarget(12), false);
+  await delay(800);
+  await expectIncludes(page, '.activity', 'Target found.');
+
+  // The missing target remains a saved favorite even if its changed branch is observed.
+  await page.evaluate('fixtureVirtual.branch(0)');
+  await goVirtual(page, 3);
+  await delay(250);
+  await page.click('.search input');
+  await page.input(promptLabel(3));
+  await page.click('button', 'Add favorite');
+  await page.click('button', 'Clear search');
+  await goVirtual(page, 12);
+  await delay(250);
+  await page.evaluate('fixtureVirtual.branch(3)');
+  await page.click('.tab', 'Favorites');
+  await isolated('probes.length = 0');
+  await page.click('.jump');
+  await until(async () => (await page.text('.activity'))?.includes('Could not locate this message quickly.'), 'quick-search budget', 10000);
+  const quick = await isolated('probes.slice()');
+  assert.ok(quick.length <= 9 && quick.every(top => top > 0));
+  await page.evaluate('fixtureVirtual.branch(0)');
+  await isolated('probes.length = 0');
+  await page.click('button', 'Search entire conversation');
+  await expectIncludes(page, '.activity', 'Target found.');
+  await expectJump(page, virtualTarget(3), false);
+  assert.equal((await isolated('probes.slice()'))[0], 0);
+  await delay(450);
+  await page.evaluate(`const original = document.querySelector(${JSON.stringify(virtualTarget(3))}).closest('[data-virtualized-turn]');
+    original.after(original.cloneNode(true));`);
+  await page.click('.jump');
+  await expectIncludes(page, '.activity', 'Multiple matches');
 });

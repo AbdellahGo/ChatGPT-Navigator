@@ -28,6 +28,7 @@ interface Actions {
   top: () => void;
   scan: () => void;
   cancelScan: () => void;
+  jumpAction: () => void;
   jump: (message: IndexedMessage) => void;
   open: (item: SavedMessage | SavedAnchor) => void;
   write: (mutation: Mutation) => Promise<boolean>;
@@ -49,6 +50,7 @@ export class Sidebar {
   private readonly list = node('div', 'list');
   private readonly count = node('output', 'count');
   private readonly status = node('div', 'activity');
+  private readonly jumpControl = button('Cancel search', () => this.actions.jumpAction());
   private readonly cacheStatus = node('div', 'cache-status');
   private readonly search = node('input');
   private readonly searchBox = node('div', 'search');
@@ -185,8 +187,9 @@ export class Sidebar {
     );
     toolbar.append(this.count, tools);
     const footer = node('footer', 'footer');
+    this.jumpControl.hidden = true;
     footer.append(
-      this.status,
+      this.status, this.jumpControl,
       button('Local data settings', () => this.settings(), { icon: 'shield', iconOnly: true }),
     );
     this.resize.tabIndex = 0;
@@ -271,6 +274,14 @@ export class Sidebar {
   setStatus(message: string): void {
     this.notice = message;
     this.renderStatus();
+  }
+
+  setJumpAction(label?: 'Cancel search' | 'Search entire conversation'): void {
+    this.jumpControl.hidden = !label;
+    if (label) {
+      this.jumpControl.textContent = label;
+      this.jumpControl.setAttribute('aria-label', label);
+    }
   }
 
   setScanning(scanning: boolean): void {

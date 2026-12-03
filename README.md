@@ -1,4 +1,4 @@
-# ChatGPT Navigator 1.1.3
+# ChatGPT Navigator 1.1.4
 
 ChatGPT Navigator gives long ChatGPT conversations a searchable index of your messages. Jump back to a prompt, star it for later, or use Smart Anchors to bookmark a specific place in a response. It runs locally in Chrome and activates when you click its toolbar icon.
 
@@ -11,7 +11,7 @@ ChatGPT Navigator gives long ChatGPT conversations a searchable index of your me
 
 The production folder is ready to load. Installation from that folder requires Chrome 106 or newer. Building from source requires Node.js 22 or newer.
 
-**Upgrading** — Keep the installed extension and the same **dist** folder. Use the current 1.1.3 build there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.3 keeps that schema.
+**Upgrading** — Keep the installed extension and the same **dist** folder. Use the current 1.1.4 build there, select **Reload** in **chrome://extensions**, refresh ChatGPT, and click the toolbar icon. Favorites, anchors, collections, and display preferences carry over. A 1.0.0 record is converted to schema 2 on the first write. Version 1.1.4 keeps that schema.
 
 ## Use the navigator
 
@@ -42,7 +42,9 @@ Choose **All messages → Scan full conversation** to start a foreground travers
 
 Scan stops after up to 400 positions or about 105 seconds. A completed traversal report means it reached the end of the available scroll range. The discovered count can omit content that ChatGPT did not render. Stalled loading, uncovered windows, and limits produce a partial-coverage status.
 
-You can search, star, and collect a discovered prompt while its DOM element is unmounted. Opening it uses its approximate position as a hint and checks its stable ID before jumping. A saved favorite or anchor can also initiate a bounded search after a reload or Chrome restart. A jump can fail when the search limit is reached, the branch has changed, or ChatGPT no longer renders the target.
+Select an indexed message, favorite, collection item, or Smart Anchor to jump. Mounted targets open immediately. For an unmounted target, Navigator tries its saved position and uses currently visible prompts to narrow the search above or below the viewport. It waits for the exact ID or anchor locator to resolve. A quick search can make up to seven instant probes within about 5.5 seconds.
+
+**Cancel search** returns to the previous reading position when possible. Selecting another target replaces the current jump. If the quick search misses, choose **Search entire conversation** to start a separate search from the beginning. This search stops at the target, at the end, or after its 150-step or 40-second limit. Incomplete rendering, branch changes, and ambiguous identifiers can make a target unavailable.
 
 Opening a saved prompt or anchor from another conversation navigates the current tab to the saved ChatGPT URL. **Click the extension icon again after the page loads** to continue the jump. A refresh also requires a click to activate the new document.
 
@@ -54,7 +56,15 @@ The status under the toolbar shows the cached count, whether it was restored, th
 
 **Clear conversation cache** removes the session cache for the open conversation in this tab. The currently mounted prompts remain visible. Favorites, anchors, collections, and preferences are stored separately and survive cache removal and browser restarts. **Delete all saved data** clears those items and every Navigator cache. The temporary cache can hold complete user-prompt text. See [SECURITY.md](docs/SECURITY.md) for the data boundary.
 
-## Live acceptance and structural diagnosis
+## Verify Smart Jump on ChatGPT
+
+1. Reload the unpacked extension, refresh a long ChatGPT conversation, activate Navigator, and run a full scan.
+2. Scroll until a nearby prompt shows **Not currently mounted**, then open it. Check the highlighted prompt. Repeat in the other direction and with a saved element anchor.
+3. Close and reopen Navigator. Repeat the jump using the restored cache. During a longer jump, click **Cancel search** and check the reading position. If the quick search misses, use **Search entire conversation** to try the wider traversal.
+
+The user accepted 1.1.3 scanning, accumulated indexing, session caching, saved items, element anchors, and precise navigation on authenticated ChatGPT. Selected-text anchors remain unreliable there. The 1.1.4 timing results in the project state are from a synthetic timeline.
+
+## Cache verification and structural diagnosis
 
 The user accepted 1.1.2 scanning, unmounted jumps, Smart Anchors, saved items, and the isolated sidebar on authenticated ChatGPT.
 
