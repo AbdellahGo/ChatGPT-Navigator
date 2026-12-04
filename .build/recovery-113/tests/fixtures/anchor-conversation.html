@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en" class="light">
+<head>
+  <meta charset="utf-8">
+  <title>Synthetic anchors</title>
+  <style>
+    body { margin: 0; font: 16px system-ui; }
+    main { height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 92px; }
+    header, footer { padding: 14px; background: #e8edf5; }
+    #scroller { overflow-y: auto; }
+    article { margin: 24px; max-width: 500px; }
+    .spacer { height: 550px; }
+    figure { margin: 14px 0; padding: 12px; border: 1px solid #989fb0; }
+    svg { display: block; width: 220px; height: 108px; }
+    svg rect { fill: #aacafa; }
+    pre, table { padding: 10px; background: #eee; }
+    figcaption { margin-top: 6px; }
+    iframe { border: 1px solid gray; }
+    #target-writing { padding: 14px; border: 1px solid #989fb0; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>Synthetic ChatGPT</header>
+    <div id="scroller"><div id="thread">
+      <article data-turn="user" data-turn-id="turn-prompt"><div data-message-author-role="user" data-message-id="msg-prompt"><div data-message-content id="prompt">Please explain the example.</div></div></article>
+      <article data-turn="assistant" data-turn-id="anchor-turn"><div data-message-author-role="assistant" data-message-id="anchor-response" id="answer">
+        <h2 id="target-heading">A synthetic architecture example</h2>
+        <p id="target-paragraph">ASSISTANT BODY ONLY. We deploy a pipeline using the <a id="target-link" href="#native-link">example link</a>.</p>
+        <pre id="target-code"><code>synthetic_private_code("hello")</code></pre>
+        <table id="target-table"><thead><tr><th>Step</th><th>Result</th></tr></thead><tbody><tr><td>Run</td><td>Complete</td></tr></tbody></table>
+        <div class="spacer"></div>
+        <figure id="target-diagram" data-testid="flow-diagram"><svg role="img" aria-label="Synthetic flow diagram" viewBox="0 0 220 108"><rect id="inner-diagram" width="220" height="108"></rect><text x="15" y="55">A flows to B</text></svg><figcaption>Fixture flow routes</figcaption></figure>
+        <figure id="target-image" data-testid="image-container"><img id="image-inner" alt="Synthetic illustration" width="70" height="40"><figcaption>Illustrated fixture</figcaption></figure>
+        <figure id="target-chart" data-testid="summary-chart"><canvas aria-label="Synthetic numbers" width="90" height="30"></canvas><figcaption>Fixture numbers</figcaption></figure>
+        <iframe id="target-frame" title="Fixture embedded result" srcdoc="<p>FRAME PRIVATE BODY</p>"></iframe>
+        <div id="target-writing" data-testid="writing-block"><p>Notes from the writing block</p></div>
+        <ul id="target-list"><li>One synthetic item</li><li>Second synthetic item</li></ul>
+        <p id="target-range">The demonstration highlights <strong id="range-text">exactly this synthetic phrase</strong> in a single paragraph.</p>
+        <p id="duplicate-one">Two matching candidates.</p><p id="duplicate-two">Two matching candidates.</p>
+        <p hidden>UNRENDERED PRIVATE FIXTURE</p>
+        <div class="spacer"></div>
+      </div></article>
+    </div></div>
+    <footer><textarea id="anchor-composer">COMPOSER PRIVATE FIXTURE</textarea></footer>
+  </main>
+</body>
+</html>
+

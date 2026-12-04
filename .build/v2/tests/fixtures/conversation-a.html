@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en" class="light">
+<head>
+  <meta charset="utf-8">
+  <title>Synthetic conversation A</title>
+  <style>
+    body { margin: 0; font: 16px system-ui; }
+    main { height: 100vh; display: grid; grid-template-rows: 52px minmax(0, 1fr) 92px; }
+    header, footer { padding: 14px; background: #e8edf5; }
+    #scroller { overflow-y: auto; }
+    article { margin: 28px 30px; max-width: 500px; }
+    .spacer { height: 620px; }
+    .whitespace-pre-wrap { white-space: pre-wrap; }
+  </style>
+</head>
+<body>
+  <aside><div data-message-author-role="user"><div data-message-content>UNRELATED SIDEBAR</div></div></aside>
+  <main>
+    <header>Synthetic ChatGPT</header>
+    <div id="scroller"><div id="thread">
+      <article data-turn="user" data-turn-id="turn-first"><div data-message-author-role="user" data-message-id="msg-first"><div class="user-message-bubble-color"><div class="whitespace-pre-wrap">Explain cafés and السَّلَامُ 👨‍👩‍👦</div></div></div></article>
+      <article data-turn="assistant"><div data-message-author-role="assistant"><div data-message-content>ASSISTANT PRIVATE <span>not indexed</span></div></div></article>
+      <article data-turn="system"><div data-message-author-role="system"><div data-message-content>SYSTEM PRIVATE</div></div></article>
+      <article data-turn="tool"><div data-message-author-role="tool"><div data-message-content>TOOL PRIVATE</div></div></article>
+      <article data-turn="user"><div data-message-author-role="user" data-message-id="msg-repeat-one"><div data-message-content>Repeated question</div></div></article>
+      <article data-turn="user" hidden><div data-message-author-role="user" data-message-id="old-branch"><div data-message-content>HIDDEN BRANCH</div></div></article>
+      <article data-turn="user"><div data-message-author-role="user" data-message-id="msg-repeat-one"><div data-message-content>Duplicate representation</div></div></article>
+      <div class="spacer"></div>
+      <article data-turn="user"><div data-message-author-role="user" data-message-id="msg-repeat-two"><div data-message-content>Repeated question</div></div></article>
+      <article data-turn="user"><div data-message-author-role="user" data-message-id="msg-attack"><div data-message-content>&lt;img src=x onerror=alert(1)&gt; &lt;script&gt;bad()&lt;/script&gt;
+This is a deliberately long synthetic message. It continues along a winding sentence to test preview expansion and search results that occur later in a message.
+This final line contains the phrase orbit boundary.</div></div></article>
+      <article data-turn="user" data-turn-id="turn-attachment"><div data-message-author-role="user"><div data-testid="file-preview"><div class="whitespace-pre-wrap">ATTACHMENT PRIVATE</div></div></div></article>
+      <article data-turn="user"><div data-message-author-role="user" data-message-id="msg-editing"><textarea>UNSENT EDIT DRAFT</textarea></div></article>
+      <article data-turn="user"><div data-message-author-role="user"><div data-message-content>Fallback locator example</div></div></article>
+      <article data-turn="user"><div data-message-author-role="user"><div data-message-content>Ambiguous</div></div></article>
+      <article data-turn="user"><div data-message-author-role="user"><div data-message-content>Ambiguous</div></div></article>
+      <div class="spacer"></div>
+    </div></div>
+    <footer><textarea id="composer">UNSENT COMPOSER DRAFT</textarea></footer>
+  </main>
+</body>
+</html>
+
