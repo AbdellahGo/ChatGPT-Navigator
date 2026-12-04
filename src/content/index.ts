@@ -15,7 +15,7 @@ import { observeConversation } from './observer';
 import { resolveAnchor } from './anchors/locator';
 import { AnchorSelection } from './anchors/selection';
 import { restoreReadingPosition, scanConversation, type ScrollSession, type TraversalResult } from './traversal';
-import { hostHistory, hostRequest, hostPosition, loadHostHistory } from './host';
+import { hostHistory, hostRequest, isOlderCachedPrompt, loadHostHistory, navigateWithHistory } from './host';
 import type { TargetIdentity } from '../page/geometry';
 
 interface Instance {
@@ -71,6 +71,7 @@ function start(): void {
   let historyVersion = -1;
   let historyCount = 0;
   let historyComplete = false;
+  const cachedPromptOrder = new Map<string, number>();
   const navigator = new Navigation((key) => panel.setActive(key), (rect) => panel.drawAnchorOutline(rect, true));
   const panel = new Sidebar({
     close: () => {
@@ -222,6 +223,7 @@ function start(): void {
   }
 
   function stopCache(): void {
+    cachedPromptOrder.clear();
     cancelCacheTimer();
     cache?.stop();
     cache = undefined;
@@ -236,6 +238,8 @@ function start(): void {
       () => (!life.signal.aborted || closing) && routeVersion === version && conversation(location.href)?.url === route.url,
       (snapshot) => {
         if (clearing || resetting || closing) return;
+        cachedPromptOrder.clear();
+        for (const row of snapshot.rows) if (row.messageId) cachedPromptOrder.set(row.messageId, row.order);
         usesVirtualization ||= snapshot.virtualized;
         const cached = new Map(snapshot.rows.map((row) => [row.key, row]));
         const newRows = index.snapshot().some((row) => {
@@ -441,15 +445,33 @@ function start(): void {
       ? conversationArea(document) : null;
   }
 
-  function navigate(resolve: () => JumpTarget | undefined, identity: TargetIdentity, unavailable = 'Original unavailable.'): void {
+  function navigate(
+    resolve: () => JumpTarget | undefined, identity: TargetIdentity,
+    unavailable = 'Original unavailable.', assistantAnchor = false,
+  ): void {
     const route = chat;
     const area = conversationArea(document);
     const scroller = scrollContainer(area);
     if (!scroller) { setNotice('The conversation scroll area is unavailable.'); return; }
     const canRemount = route && virtualizedTimeline(area) === scroller && (identity.turnId || identity.promptId);
     setNotice('Locating the original in ChatGPT.');
-    void runOperation(scroller, false, session => navigator.land(session, resolve,
-      canRemount ? () => hostPosition(session, route, identity) : undefined), result => {
+    void runOperation(scroller, false, session => {
+      if (!canRemount) return navigator.land(session, resolve);
+      return navigateWithHistory(session, route, identity, locate => navigator.land(session, resolve, locate),
+        () => lastRendered.some(row => (identity.turnId && row.turnId === identity.turnId) ||
+          (identity.promptId && row.messageId === identity.promptId)),
+        () => {
+          // An assistant anchor can use the user prompt paired with its saved turn.
+          const candidates = messages.filter(row => {
+            if (identity.turnId && row.turnId !== identity.turnId) return false;
+            if (assistantAnchor) return !!identity.turnId;
+            return !identity.promptId || row.messageId === identity.promptId;
+          });
+          const prompt = candidates.length === 1 ? candidates[0]?.messageId : undefined;
+          return !!prompt && isOlderCachedPrompt(route, prompt, cachedPromptOrder);
+        },
+        () => setNotice('Loading older ChatGPT history for this jump.'));
+    }, result => {
       if (result === 'found') {
         clearSelection();
         setNotice('Original visible in ChatGPT.');
@@ -492,7 +514,7 @@ function start(): void {
       }, {
         ...(owner.messageId ? { promptId: owner.messageId } : {}),
         ...(owner.turnId ? { turnId: owner.turnId } : {}),
-      }, 'Anchor unavailable.');
+      }, 'Anchor unavailable.', owner.role === 'assistant');
     }
   }
 

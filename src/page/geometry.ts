@@ -16,6 +16,7 @@ interface Hook { memoizedState?: unknown; next?: Hook }
 export interface TargetIdentity { promptId?: string; turnId?: string }
 interface Candidate { api: GeometryApi; readHandle: () => unknown; owner: Fiber }
 interface Geometry { startPx: number; endPx: number; turnId: string }
+type GeometryResult = Geometry | { missingTurn: true };
 let cached: { route: string; scroller: HTMLElement; transcript: HTMLElement; seed: Fiber; candidate: Candidate } | undefined;
 
 export function clearGeometry(): void { cached = undefined; }
@@ -36,9 +37,10 @@ function attachment(element: HTMLElement): Fiber | undefined {
   return name ? (element as unknown as Record<string, Fiber>)[name] : undefined;
 }
 
-function read(api: GeometryApi, key: string): { startPx: number; endPx: number } | undefined {
+function read(api: GeometryApi, key: string, onMissing?: () => void): { startPx: number; endPx: number } | undefined {
   try {
     const value = api.getEntryGeometry(key);
+    if (value == null) onMissing?.();
     if (record(value) && typeof value.startPx === 'number' && typeof value.endPx === 'number' &&
         Number.isFinite(value.startPx) && Number.isFinite(value.endPx) &&
         value.startPx >= 0 && value.endPx > value.startPx && value.endPx < 1e9) {
@@ -57,20 +59,24 @@ function lists(owner: Fiber, route: string): unknown[][] | undefined {
   return [...result];
 }
 
-function explicitTurn(entries: unknown[][], prompt: string, deadline: number): Set<string> | undefined {
-  const matches = new Set<string>();
+function explicitTurn(entries: unknown[][], prompt: string, controls: Set<string>, deadline: number) {
+  const keys = new Set<string>();
+  let recognizesMounted = false;
   let scanned = 0;
   for (const list of entries) {
     for (const entry of list) {
       if (++scanned > 24_000 || (scanned % 64 === 0 && performance.now() > deadline)) return;
       if (record(entry) && isIdentifier(entry.turnKey) && record(entry.turn) &&
-          Array.isArray(entry.turn.messageIds) && entry.turn.messageIds.includes(prompt)) matches.add(entry.turnKey);
+          Array.isArray(entry.turn.messageIds)) {
+        if (entry.turn.messageIds.includes(prompt)) keys.add(entry.turnKey);
+        if (controls.has(entry.turnKey) && entry.turn.messageIds.length) recognizesMounted = true;
+      }
     }
   }
-  return matches;
+  return { keys, recognizesMounted };
 }
 
-export async function turnGeometry(route: string, target: TargetIdentity): Promise<Geometry | undefined> {
+export async function turnGeometry(route: string, target: TargetIdentity): Promise<GeometryResult | undefined> {
   const surface = timeline(route);
   if (!surface) return;
   const { transcript, scroller } = surface;
@@ -85,7 +91,8 @@ export async function turnGeometry(route: string, target: TargetIdentity): Promi
       ? [{ key, top: scroller.scrollTop + box.top - origin, height: box.height }] : [];
   });
   const unknown = crypto.randomUUID();
-  function validate(candidate: Candidate): Geometry | undefined {
+  const controlKeys = new Set(controls.map(control => control.key));
+  function validate(candidate: Candidate): GeometryResult | undefined {
     if (candidate.readHandle() !== candidate.api) return;
     const entries = lists(candidate.owner, route);
     if (!entries) return;
@@ -94,16 +101,20 @@ export async function turnGeometry(route: string, target: TargetIdentity): Promi
       return area && area.endPx > control.top && area.startPx < control.top + control.height;
     })) return;
     if (read(candidate.api, unknown)) return;
-    const keys = target.promptId ? explicitTurn(entries, target.promptId, performance.now() + 4) : new Set<string>();
+    const mapping = target.promptId ? explicitTurn(entries, target.promptId, controlKeys, performance.now() + 4)
+      : { keys: new Set<string>(), recognizesMounted: false };
+    const keys = mapping?.keys;
     if (!keys || keys.size > 1 || (target.turnId && keys.size && !keys.has(target.turnId))) return;
     const turnId = target.turnId ?? [...keys][0];
-    if (!turnId) return;
-    const range = read(candidate.api, turnId);
+    if (!turnId) return mapping?.recognizesMounted ? { missingTurn: true } : undefined;
+    let missing = false;
+    const range = read(candidate.api, turnId, () => { missing = true; });
     if (range) return { ...range, turnId };
+    if (missing && !keys.size) return { missingTurn: true };
   }
   if (cached?.route === route && cached.scroller === scroller && cached.transcript === transcript && cached.seed === seed) {
     const result = validate(cached.candidate);
-    if (result) return result;
+    if (result && 'startPx' in result) return result;
   }
   cached = undefined;
   if (!controls.length) return;
@@ -115,6 +126,7 @@ export async function turnGeometry(route: string, target: TargetIdentity): Promi
   const pending = [path.at(-1)!, ...path.slice(0, -1), ...(seed.alternate ? [seed.alternate] : [])];
   const visited = new Set<Fiber>(), checked = new Set<GeometryApi>();
   const matches: { result: Geometry; candidate: Candidate }[] = [];
+  const missing = new Map<GeometryApi, Candidate>();
   let work = 0;
   let slice = performance.now();
   function inspect(owner: Fiber, readHandle: () => unknown): void {
@@ -122,7 +134,10 @@ export async function turnGeometry(route: string, target: TargetIdentity): Promi
     if (!value || typeof value.getEntryGeometry !== 'function' || checked.has(value)) return;
     const candidate = { api: value, owner, readHandle };
     const result = validate(candidate);
-    if (result) { checked.add(value); matches.push({ result, candidate }); }
+    if (result && 'startPx' in result) {
+      checked.add(value);
+      matches.push({ result, candidate });
+    } else if (result) missing.set(value, candidate);
   }
   while (pending.length && work < 24_000 && performance.now() - started < 180) {
     if (performance.now() - slice > 4) {
@@ -149,11 +164,11 @@ export async function turnGeometry(route: string, target: TargetIdentity): Promi
     if (node !== path.at(-1) && node.sibling) pending.push(node.sibling);
     if (node.child) pending.push(node.child);
   }
-  const match = matches[0];
-  if (match && timeline(route)?.transcript === transcript && attachment(scroller) === seed) {
-    const result = validate(match.candidate);
+  const candidate = matches[0]?.candidate ?? (missing.size === 1 && !pending.length ? missing.values().next().value : undefined);
+  if (candidate && timeline(route)?.transcript === transcript && attachment(scroller) === seed) {
+    const result = validate(candidate);
     if (!result) return;
-    cached = { route, scroller, transcript, seed, candidate: match.candidate };
+    cached = { route, scroller, transcript, seed, candidate };
     return result;
   }
 }

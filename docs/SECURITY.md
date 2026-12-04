@@ -1,4 +1,4 @@
-# Security review for 2.0.1
+# Security review for 2.0.2
 
 ## Site access and trust boundaries
 
@@ -25,7 +25,7 @@ Reviewed the supplied XPI against Mozilla's official release metadata. The archi
 | V2 `content.js` and `background.js` | Bundled UI assets and Chrome APIs. Follow saved conversation URLs only after validation on `https://chatgpt.com`. No fetch, XHR, WebSocket, beacon, remote executable script, dynamic import or remote media loader. The extension-page CSP denies connections and restricts resources to local files. |
 | V2 runtime assets | Locally bundled CSS and icons. No upstream UI, attachment downloader, feedback form, runtime third-party library or external update URL. |
 
-Normal ChatGPT paging can generate first-party requests. The page observer preserves existing request credentials as managed by the site and browser. It reads no authentication headers, session endpoints, cookies or site storage. Text typed into a user prompt can enter the local index, including any secret pasted into that prompt. The observer retains at most 8,000 prompts and 1,000,000 text characters per active document. Large responses are bounded to 16 MiB per clone. The session cache retains bounded snapshots for up to 24 hours within the current Chrome session. Session and local extension storage are not encrypted by Navigator.
+Normal ChatGPT paging can generate first-party requests. Selecting an older cached target can now trigger this same bounded paging flow. The active renderer must report the target missing, and observed history and restored order must support paging. Cancelling disarms the pager and skips the renderer retry. ChatGPT may finish requests it already started. The page observer preserves existing request credentials as managed by the site and browser. It reads no authentication headers, session endpoints, cookies or site storage. Text typed into a user prompt can enter the local index, including any secret pasted into that prompt. The observer retains at most 8,000 prompts and 1,000,000 text characters per active document. Large responses are bounded to 16 MiB per clone. The session cache retains bounded snapshots for up to 24 hours within the current Chrome session. Session and local extension storage are not encrypted by Navigator.
 
 The MIT notice and author attribution are bundled in `dist/THIRD_PARTY_NOTICES.txt`. [MIT license](https://opensource.org/license/mit)
 

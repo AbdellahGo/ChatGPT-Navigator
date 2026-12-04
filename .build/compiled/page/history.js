@@ -144,11 +144,14 @@ class HistoryPages {
         const followed = new Set();
         const chain = [];
         let tail = newest;
+        let frontier = newest;
         while (tail?.older === true && tail.previousCursor && !followed.has(tail.previousCursor)) {
             followed.add(tail.previousCursor);
             tail = this.pages.get(tail.previousCursor)?.page;
-            if (tail)
+            if (tail) {
                 chain.push(tail);
+                frontier = tail;
+            }
         }
         const all = [...this.pages.values()].sort((a, b) => a.ticket.order - b.ticket.order);
         const active = newest?.replaces ? [] : [
@@ -161,7 +164,8 @@ class HistoryPages {
         const clean = !history.limited && !this.overflow && (newest?.replaces || all.every(entry => entry.page));
         const complete = Boolean(clean && newest && tail?.older === false &&
             (newest.replaces || all.length === followed.size));
-        history = { ...history, complete, authoritative: complete };
+        history = { ...history, complete, authoritative: complete,
+            hasOlder: !history.limited && !this.overflow && frontier?.older === true };
         this.memo = { revision: this.revision, history };
         return history;
     }

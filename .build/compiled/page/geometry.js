@@ -22,9 +22,11 @@ function attachment(element) {
     const name = Object.getOwnPropertyNames(element).find(key => key.startsWith('__reactFiber$'));
     return name ? element[name] : undefined;
 }
-function read(api, key) {
+function read(api, key, onMissing) {
     try {
         const value = api.getEntryGeometry(key);
+        if (value == null)
+            onMissing?.();
         if ((0, validation_1.record)(value) && typeof value.startPx === 'number' && typeof value.endPx === 'number' &&
             Number.isFinite(value.startPx) && Number.isFinite(value.endPx) &&
             value.startPx >= 0 && value.endPx > value.startPx && value.endPx < 1e9) {
@@ -44,19 +46,24 @@ function lists(owner, route) {
     }
     return [...result];
 }
-function explicitTurn(entries, prompt, deadline) {
-    const matches = new Set();
+function explicitTurn(entries, prompt, controls, deadline) {
+    const keys = new Set();
+    let recognizesMounted = false;
     let scanned = 0;
     for (const list of entries) {
         for (const entry of list) {
             if (++scanned > 24_000 || (scanned % 64 === 0 && performance.now() > deadline))
                 return;
             if ((0, validation_1.record)(entry) && (0, validation_1.isIdentifier)(entry.turnKey) && (0, validation_1.record)(entry.turn) &&
-                Array.isArray(entry.turn.messageIds) && entry.turn.messageIds.includes(prompt))
-                matches.add(entry.turnKey);
+                Array.isArray(entry.turn.messageIds)) {
+                if (entry.turn.messageIds.includes(prompt))
+                    keys.add(entry.turnKey);
+                if (controls.has(entry.turnKey) && entry.turn.messageIds.length)
+                    recognizesMounted = true;
+            }
         }
     }
-    return matches;
+    return { keys, recognizesMounted };
 }
 async function turnGeometry(route, target) {
     const surface = timeline(route);
@@ -75,6 +82,7 @@ async function turnGeometry(route, target) {
             ? [{ key, top: scroller.scrollTop + box.top - origin, height: box.height }] : [];
     });
     const unknown = crypto.randomUUID();
+    const controlKeys = new Set(controls.map(control => control.key));
     function validate(candidate) {
         if (candidate.readHandle() !== candidate.api)
             return;
@@ -88,19 +96,24 @@ async function turnGeometry(route, target) {
             return;
         if (read(candidate.api, unknown))
             return;
-        const keys = target.promptId ? explicitTurn(entries, target.promptId, performance.now() + 4) : new Set();
+        const mapping = target.promptId ? explicitTurn(entries, target.promptId, controlKeys, performance.now() + 4)
+            : { keys: new Set(), recognizesMounted: false };
+        const keys = mapping?.keys;
         if (!keys || keys.size > 1 || (target.turnId && keys.size && !keys.has(target.turnId)))
             return;
         const turnId = target.turnId ?? [...keys][0];
         if (!turnId)
-            return;
-        const range = read(candidate.api, turnId);
+            return mapping?.recognizesMounted ? { missingTurn: true } : undefined;
+        let missing = false;
+        const range = read(candidate.api, turnId, () => { missing = true; });
         if (range)
             return { ...range, turnId };
+        if (missing && !keys.size)
+            return { missingTurn: true };
     }
     if (cached?.route === route && cached.scroller === scroller && cached.transcript === transcript && cached.seed === seed) {
         const result = validate(cached.candidate);
-        if (result)
+        if (result && 'startPx' in result)
             return result;
     }
     cached = undefined;
@@ -114,6 +127,7 @@ async function turnGeometry(route, target) {
     const pending = [path.at(-1), ...path.slice(0, -1), ...(seed.alternate ? [seed.alternate] : [])];
     const visited = new Set(), checked = new Set();
     const matches = [];
+    const missing = new Map();
     let work = 0;
     let slice = performance.now();
     function inspect(owner, readHandle) {
@@ -122,10 +136,12 @@ async function turnGeometry(route, target) {
             return;
         const candidate = { api: value, owner, readHandle };
         const result = validate(candidate);
-        if (result) {
+        if (result && 'startPx' in result) {
             checked.add(value);
             matches.push({ result, candidate });
         }
+        else if (result)
+            missing.set(value, candidate);
     }
     while (pending.length && work < 24_000 && performance.now() - started < 180) {
         if (performance.now() - slice > 4) {
@@ -158,12 +174,12 @@ async function turnGeometry(route, target) {
         if (node.child)
             pending.push(node.child);
     }
-    const match = matches[0];
-    if (match && timeline(route)?.transcript === transcript && attachment(scroller) === seed) {
-        const result = validate(match.candidate);
+    const candidate = matches[0]?.candidate ?? (missing.size === 1 && !pending.length ? missing.values().next().value : undefined);
+    if (candidate && timeline(route)?.transcript === transcript && attachment(scroller) === seed) {
+        const result = validate(candidate);
         if (!result)
             return;
-        cached = { route, scroller, transcript, seed, candidate: match.candidate };
+        cached = { route, scroller, transcript, seed, candidate };
         return result;
     }
 }

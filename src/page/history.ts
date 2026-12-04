@@ -6,7 +6,7 @@ import { isIdentifier, record } from '../security/validation';
 export const MAX_HISTORY_BYTES = 16 * 1024 * 1024;
 export const MAX_PROMPT_CHARS = 100_000;
 export interface Prompt { id: string; text: string; turnId?: string }
-export interface History { prompts: Prompt[]; complete: boolean; limited?: boolean; authoritative?: boolean }
+export interface History { prompts: Prompt[]; complete: boolean; limited?: boolean; authoritative?: boolean; hasOlder?: boolean }
 export interface Page { prompts: Prompt[]; older?: boolean; previousCursor?: string; replaces: boolean }
 
 export function cursor(value: unknown): string | undefined {
@@ -136,10 +136,14 @@ export class HistoryPages {
     const followed = new Set<string>();
     const chain: Page[] = [];
     let tail = newest;
+    let frontier = newest;
     while (tail?.older === true && tail.previousCursor && !followed.has(tail.previousCursor)) {
       followed.add(tail.previousCursor);
       tail = this.pages.get(tail.previousCursor)?.page;
-      if (tail) chain.push(tail);
+      if (tail) {
+        chain.push(tail);
+        frontier = tail;
+      }
     }
     const all = [...this.pages.values()].sort((a, b) => a.ticket.order - b.ticket.order);
     const active = newest?.replaces ? [] : [
@@ -151,7 +155,8 @@ export class HistoryPages {
     const clean = !history.limited && !this.overflow && (newest?.replaces || all.every(entry => entry.page));
     const complete = Boolean(clean && newest && tail?.older === false &&
       (newest.replaces || all.length === followed.size));
-    history = { ...history, complete, authoritative: complete };
+    history = { ...history, complete, authoritative: complete,
+      hasOlder: !history.limited && !this.overflow && frontier?.older === true };
     this.memo = { revision: this.revision, history };
     return history;
   }

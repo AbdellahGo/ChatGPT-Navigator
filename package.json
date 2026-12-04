@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-navigator",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "description": "A local, click-to-activate Chrome extension for navigating ChatGPT user messages",
   "engines": { "node": ">=22" },

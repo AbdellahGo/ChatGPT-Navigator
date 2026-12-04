@@ -8,6 +8,7 @@ import vm from 'node:vm';
 const require = createRequire(import.meta.url);
 const { parsePage, mergePage, HistoryPages } = require('../.build/compiled/page/history.js');
 const { MessageIndex } = require('../.build/compiled/content/message-index.js');
+const { isOlderCachedPrompt, navigateWithHistory } = require('../.build/compiled/content/host.js');
 const bundle = readFileSync(new URL('../dist/page.js', import.meta.url), 'utf8');
 const route = 'https://chatgpt.com/c/thread';
 const prompt = (id, text) => ({ id, author: { role: 'user' }, content: { parts: [text, { asset_pointer: 'private-file' }] } });
@@ -147,6 +148,7 @@ test('the production query finds and revalidates a sibling hook without a commit
   document.querySelectorAll = () => [transcript];
   const root = { stateNode: {} };
   const owner = { return: root, memoizedProps: { conversationId: 'thread', entries: [
+    { turnKey: 'mounted', turn: { messageIds: ['mounted-prompt'] } },
     { turnKey: 'unmounted', turn: { messageIds: ['prompt-id'] } },
   ] } };
   root.child = owner;
@@ -155,6 +157,7 @@ test('the production query finds and revalidates a sibling hook without a commit
   const handle = { getEntryGeometry(key) {
     if (key === 'mounted') return { startPx: 0, endPx: 80 };
     if (key === 'unmounted') return { startPx: 900, endPx: 1100 };
+    if (key === 'broken') throw Error('renderer unavailable for this key');
   } };
   const sibling = { return: owner, memoizedState: { memoizedState: { current: handle } } };
   owner.child.sibling = sibling;
@@ -166,8 +169,10 @@ test('the production query finds and revalidates a sibling hook without a commit
     }));
   });
   assert.equal((await get())?.startPx, 900);
-  assert.equal(await get({ promptId: 'unmounted' }), undefined);
+  assert.equal((await get({ promptId: 'unmounted' }))?.missingTurn, true);
   assert.equal(await get({ promptId: 'prompt-id', key: 'conflict' }), undefined);
+  assert.equal((await get({ key: 'older-saved-turn' }))?.missingTurn, true);
+  assert.equal(await get({ key: 'broken' }), undefined);
   sibling.memoizedState.memoizedState.current = undefined;
   assert.equal(await get(), undefined);
   sibling.memoizedState.memoizedState.current = handle;
@@ -176,4 +181,85 @@ test('the production query finds and revalidates a sibling hook without a commit
   delete sibling.memoizedProps;
   sibling.sibling = { return: owner, memoizedState: { memoizedState: { ...handle } } };
   assert.equal(await get(), undefined);
+});
+
+function hydrationFixture(t) {
+  const priorDocument = globalThis.document;
+  const priorWheel = globalThis.WheelEvent;
+  const doc = new EventTarget();
+  doc.querySelectorAll = () => [];
+  globalThis.document = doc;
+  globalThis.WheelEvent = Event;
+  t.after(() => {
+    globalThis.document = priorDocument;
+    globalThis.WheelEvent = priorWheel;
+  });
+  const abort = new AbortController();
+  const counters = { arm: 0, disarm: 0, land: 0, hydrate: 0, samples: 0, writes: 0 };
+  const state = {
+    hasOlder: true, geometry: { missingTurn: true }, complete: false,
+    loaded: [{ id: 'frontier', text: 'first loaded' }, { id: 'latest', text: 'newest' }],
+  };
+  const chat = { id: 'thread', url: route };
+  const scroller = new EventTarget();
+  Object.assign(scroller, { scrollTop: 200, scrollHeight: 1000, clientHeight: 400,
+    scrollTo: ({ top }) => { counters.writes++; scroller.scrollTop = top; } });
+  const session = { scroller, signal: abort.signal, current: () => true, sample: () => { counters.samples++; } };
+  doc.addEventListener('cgn:v2:request', ({ detail }) => {
+    let result;
+    if (detail.command === 'history') result = { prompts: state.loaded, hasOlder: state.hasOlder,
+      actualComplete: state.complete, inflight: 0, observation: 1 };
+    if (detail.command === 'progress') result = { observation: 1, complete: state.complete };
+    if (detail.command === 'arm') { counters.arm++; result = true; }
+    if (detail.command === 'disarm') { counters.disarm++; result = true; }
+    if (detail.command === 'geometry') result = state.geometry;
+    doc.dispatchEvent(new CustomEvent('cgn:v2:reply', { detail: { nonce: detail.nonce, result } }));
+  });
+  const cached = new Map([['old', 0], ['frontier', 2], ['branch-gap', 3], ['latest', 4]]);
+  const jump = (prompt = 'old', forceFailure = false) => navigateWithHistory(
+    session, chat, { promptId: prompt, turnId: 'target-turn' },
+    async locate => {
+      counters.land++;
+      const position = await locate();
+      return position !== undefined && !forceFailure ? 'found' : 'partial';
+    }, () => false, () => isOlderCachedPrompt(chat, prompt, cached), () => { counters.hydrate++; },
+  );
+  return { abort, counters, state, jump, scroller };
+}
+
+test('one jump pages an older restored prompt and retries once, stopping before history is exhausted', async t => {
+  const { state, counters, jump, scroller } = hydrationFixture(t);
+  scroller.addEventListener('wheel', () => {
+    state.geometry = { startPx: 50, turnId: 'target-turn' };
+  }, { once: true });
+  assert.equal(await jump(), 'found');
+  assert.deepEqual(counters, { arm: 1, disarm: 1, land: 2, hydrate: 1, samples: 1, writes: 1 });
+  assert.equal(state.hasOlder, true);
+  assert.equal(await jump(), 'found');
+  assert.equal(counters.arm, 1);
+  assert.equal(counters.land, 3);
+});
+
+test('incompatible renderer, branch gaps, invalid identity and failed physical landing do not page', async t => {
+  const { state, counters, jump } = hydrationFixture(t);
+  assert.equal(await jump('branch-gap'), 'partial');
+  assert.equal(await jump('unknown-cache-key'), 'partial');
+  state.hasOlder = false;
+  assert.equal(await jump(), 'partial');
+  state.hasOlder = true;
+  state.geometry = undefined;
+  assert.equal(await jump(), 'partial');
+  state.geometry = { startPx: 50, turnId: 'wrong-turn' };
+  assert.equal(await jump(), 'partial');
+  state.geometry = { startPx: 50, turnId: 'target-turn' };
+  assert.equal(await jump('old', true), 'partial');
+  assert.equal(counters.arm, 0);
+  assert.equal(counters.writes, 0);
+});
+
+test('cancelling while paging disarms the host and suppresses the navigation retry', async t => {
+  const { abort, counters, jump, scroller } = hydrationFixture(t);
+  scroller.addEventListener('wheel', () => setTimeout(() => abort.abort(), 20), { once: true });
+  assert.equal(await jump(), 'cancelled');
+  assert.deepEqual(counters, { arm: 1, disarm: 1, land: 1, hydrate: 1, samples: 0, writes: 1 });
 });

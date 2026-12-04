@@ -1,11 +1,17 @@
 # Changelog
 
+## 2.0.2
+
+- Load older ChatGPT history on demand when a jump targets a known older cached turn. Retry the original jump once after hydration.
+- Stop paging when the renderer can reach the target. Cancel paging and the pending retry from the jump controls.
+
 ## 2.0.1
 
 - Consolidate the V2 extension into the repository root.
 - Discover and revalidate the renderer from the active scroller and nearby hook refs. Resolve native turn keys through explicit identity evidence.
 - Verify exact viewport visibility and support cancellation and bounded correction during layout changes.
 - Reconcile authoritative branch snapshots and track cursor-connected pagination separately from renderer availability.
+- Passed user-reported live ChatGPT acceptance for full question loading, mounted and unmounted navigation, and element-based Smart Anchors.
 
 ## 2.0.0 candidate
 

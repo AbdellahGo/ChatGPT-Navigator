@@ -35,6 +35,7 @@ export function hostHistory(chat: Conversation): HostHistory | undefined {
   }
   return { prompts, complete: value.actualComplete === true,
     authoritative: value.actualComplete === true && value.authoritative === true,
+    hasOlder: value.hasOlder === true,
     observation: value.observation, inflight: value.inflight };
 }
 
@@ -51,18 +52,20 @@ export function delay(session: ScrollSession, ms: number): Promise<void> {
   });
 }
 
-export async function loadHostHistory(session: ScrollSession, chat: Conversation): Promise<TraversalResult> {
+export async function loadHostHistory(
+  session: ScrollSession, chat: Conversation, targetReady?: () => Promise<boolean>,
+): Promise<TraversalResult> {
   const { scroller, signal, current, sample } = session;
   if (!current() || signal.aborted) return 'cancelled';
   if (hostRequest(chat, 'arm') !== true) return 'partial';
-  const deadline = performance.now() + 75_000;
+  const deadline = performance.now() + (targetReady ? 25_000 : 75_000);
   const readProgress = () => {
     const state = hostRequest(chat, 'progress');
     return record(state) ? state : undefined;
   };
   let idle = 0;
   try {
-    for (let round = 0; round < 80 && performance.now() < deadline; round++) {
+    for (let round = 0; round < (targetReady ? 12 : 80) && performance.now() < deadline; round++) {
       const before = readProgress();
       if (before?.complete === true) { sample(); return 'end'; }
       const top = scroller.scrollHeight;
@@ -85,8 +88,14 @@ export async function loadHostHistory(session: ScrollSession, chat: Conversation
         await delay(session, 200);
         if (!current() || signal.aborted) return 'cancelled';
         sample();
+        if (targetReady && await targetReady()) return 'found';
+        if (!current() || signal.aborted) return 'cancelled';
         const status = readProgress();
-        if (status?.complete === true) return 'end';
+        if (status?.complete === true) {
+          // A response can arrive before ChatGPT commits its new list.
+          if (!targetReady || performance.now() - started > 1600) return 'end';
+          continue;
+        }
         if (status?.observation !== before?.observation || scroller.scrollHeight > top + 20) { advanced = true; break; }
         if (performance.now() - started > (status?.inflight ? 9000 : 2200)) break;
       }
@@ -97,11 +106,13 @@ export async function loadHostHistory(session: ScrollSession, chat: Conversation
   } finally { hostRequest(chat, 'disarm'); }
 }
 
-export function hostPosition(session: ScrollSession, chat: Conversation, identity: TargetIdentity): Promise<number | undefined> {
+type HostPosition = number | 'missing-turn' | undefined;
+
+function hostPosition(session: ScrollSession, chat: Conversation, identity: TargetIdentity): Promise<HostPosition> {
   const { signal, current, scroller } = session;
   const nonce = crypto.randomUUID();
   return new Promise(resolve => {
-    const done = (position?: number) => {
+    const done = (position?: HostPosition) => {
       clearTimeout(timer);
       document.removeEventListener('cgn:v2:reply', receive);
       signal.removeEventListener('abort', abort);
@@ -112,7 +123,8 @@ export function hostPosition(session: ScrollSession, chat: Conversation, identit
       const value: unknown = (event as CustomEvent<unknown>).detail;
       if (!record(value) || value.nonce !== nonce) return;
       const result = value.result;
-      if (current() && record(result) && isIdentifier(result.turnId) &&
+      if (current() && record(result) && result.missingTurn === true) done('missing-turn');
+      else if (current() && record(result) && isIdentifier(result.turnId) &&
           (!identity.turnId || identity.turnId === result.turnId) &&
           typeof result.startPx === 'number' && Number.isFinite(result.startPx) && result.startPx >= 0 &&
           result.startPx <= scroller.scrollHeight + scroller.clientHeight) done(result.startPx);
@@ -126,4 +138,39 @@ export function hostPosition(session: ScrollSession, chat: Conversation, identit
       detail: { url: chat.url, nonce, command: 'geometry', key: identity.turnId, promptId: identity.promptId },
     }));
   });
+}
+
+export function isOlderCachedPrompt(chat: Conversation, promptId: string, cachedOrder: ReadonlyMap<string, number>): boolean {
+  const target = cachedOrder.get(promptId);
+  if (target === undefined) return false;
+  const history = hostHistory(chat);
+  if (!history?.hasOlder || history.complete || history.prompts.some(prompt => prompt.id === promptId)) return false;
+  const oldest = history.prompts[0];
+  const boundary = oldest && cachedOrder.get(oldest.id);
+  return boundary !== undefined && target < boundary;
+}
+
+export async function navigateWithHistory(
+  session: ScrollSession, chat: Conversation, identity: TargetIdentity,
+  land: (locate: () => Promise<number | undefined>) => Promise<TraversalResult>,
+  isMounted: () => boolean, mayLoadHistory: () => boolean, onHydrate: () => void,
+): Promise<TraversalResult> {
+  let missing = false;
+  let otherResult = false;
+  const first = await land(async () => {
+    const position = await hostPosition(session, chat, identity);
+    if (position === 'missing-turn') missing = true;
+    else otherResult = true;
+    return typeof position === 'number' ? position : undefined;
+  });
+  if (first !== 'partial' || !missing || otherResult || !session.current() || session.signal.aborted ||
+      isMounted() || !mayLoadHistory()) return first;
+  const locate = async () => {
+    const position = await hostPosition(session, chat, identity);
+    return typeof position === 'number' ? position : undefined;
+  };
+  onHydrate();
+  const outcome = await loadHostHistory(session, chat, async () => isMounted() || await locate() !== undefined);
+  if (outcome === 'cancelled' || !session.current() || session.signal.aborted) return 'cancelled';
+  return land(locate);
 }

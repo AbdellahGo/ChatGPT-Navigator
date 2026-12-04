@@ -4,7 +4,8 @@ exports.hostRequest = hostRequest;
 exports.hostHistory = hostHistory;
 exports.delay = delay;
 exports.loadHostHistory = loadHostHistory;
-exports.hostPosition = hostPosition;
+exports.isOlderCachedPrompt = isOlderCachedPrompt;
+exports.navigateWithHistory = navigateWithHistory;
 const validation_1 = require("../security/validation");
 const geometry_1 = require("../page/geometry");
 function hostRequest(chat, command, key) {
@@ -44,6 +45,7 @@ function hostHistory(chat) {
     }
     return { prompts, complete: value.actualComplete === true,
         authoritative: value.actualComplete === true && value.authoritative === true,
+        hasOlder: value.hasOlder === true,
         observation: value.observation, inflight: value.inflight };
 }
 function delay(session, ms) {
@@ -60,20 +62,20 @@ function delay(session, ms) {
             session.signal.addEventListener('abort', done, { once: true });
     });
 }
-async function loadHostHistory(session, chat) {
+async function loadHostHistory(session, chat, targetReady) {
     const { scroller, signal, current, sample } = session;
     if (!current() || signal.aborted)
         return 'cancelled';
     if (hostRequest(chat, 'arm') !== true)
         return 'partial';
-    const deadline = performance.now() + 75_000;
+    const deadline = performance.now() + (targetReady ? 25_000 : 75_000);
     const readProgress = () => {
         const state = hostRequest(chat, 'progress');
         return (0, validation_1.record)(state) ? state : undefined;
     };
     let idle = 0;
     try {
-        for (let round = 0; round < 80 && performance.now() < deadline; round++) {
+        for (let round = 0; round < (targetReady ? 12 : 80) && performance.now() < deadline; round++) {
             const before = readProgress();
             if (before?.complete === true) {
                 sample();
@@ -101,9 +103,17 @@ async function loadHostHistory(session, chat) {
                 if (!current() || signal.aborted)
                     return 'cancelled';
                 sample();
+                if (targetReady && await targetReady())
+                    return 'found';
+                if (!current() || signal.aborted)
+                    return 'cancelled';
                 const status = readProgress();
-                if (status?.complete === true)
-                    return 'end';
+                if (status?.complete === true) {
+                    // A response can arrive before ChatGPT commits its new list.
+                    if (!targetReady || performance.now() - started > 1600)
+                        return 'end';
+                    continue;
+                }
                 if (status?.observation !== before?.observation || scroller.scrollHeight > top + 20) {
                     advanced = true;
                     break;
@@ -137,7 +147,9 @@ function hostPosition(session, chat, identity) {
             if (!(0, validation_1.record)(value) || value.nonce !== nonce)
                 return;
             const result = value.result;
-            if (current() && (0, validation_1.record)(result) && (0, validation_1.isIdentifier)(result.turnId) &&
+            if (current() && (0, validation_1.record)(result) && result.missingTurn === true)
+                done('missing-turn');
+            else if (current() && (0, validation_1.record)(result) && (0, validation_1.isIdentifier)(result.turnId) &&
                 (!identity.turnId || identity.turnId === result.turnId) &&
                 typeof result.startPx === 'number' && Number.isFinite(result.startPx) && result.startPx >= 0 &&
                 result.startPx <= scroller.scrollHeight + scroller.clientHeight)
@@ -156,4 +168,39 @@ function hostPosition(session, chat, identity) {
             detail: { url: chat.url, nonce, command: 'geometry', key: identity.turnId, promptId: identity.promptId },
         }));
     });
+}
+function isOlderCachedPrompt(chat, promptId, cachedOrder) {
+    const target = cachedOrder.get(promptId);
+    if (target === undefined)
+        return false;
+    const history = hostHistory(chat);
+    if (!history?.hasOlder || history.complete || history.prompts.some(prompt => prompt.id === promptId))
+        return false;
+    const oldest = history.prompts[0];
+    const boundary = oldest && cachedOrder.get(oldest.id);
+    return boundary !== undefined && target < boundary;
+}
+async function navigateWithHistory(session, chat, identity, land, isMounted, mayLoadHistory, onHydrate) {
+    let missing = false;
+    let otherResult = false;
+    const first = await land(async () => {
+        const position = await hostPosition(session, chat, identity);
+        if (position === 'missing-turn')
+            missing = true;
+        else
+            otherResult = true;
+        return typeof position === 'number' ? position : undefined;
+    });
+    if (first !== 'partial' || !missing || otherResult || !session.current() || session.signal.aborted ||
+        isMounted() || !mayLoadHistory())
+        return first;
+    const locate = async () => {
+        const position = await hostPosition(session, chat, identity);
+        return typeof position === 'number' ? position : undefined;
+    };
+    onHydrate();
+    const outcome = await loadHostHistory(session, chat, async () => isMounted() || await locate() !== undefined);
+    if (outcome === 'cancelled' || !session.current() || session.signal.aborted)
+        return 'cancelled';
+    return land(locate);
 }

@@ -55,6 +55,7 @@ function start() {
     let historyVersion = -1;
     let historyCount = 0;
     let historyComplete = false;
+    const cachedPromptOrder = new Map();
     const navigator = new navigation_1.Navigation((key) => panel.setActive(key), (rect) => panel.drawAnchorOutline(rect, true));
     const panel = new sidebar_1.Sidebar({
         close: () => {
@@ -237,6 +238,7 @@ function start() {
         cacheTimer = undefined;
     }
     function stopCache() {
+        cachedPromptOrder.clear();
         cancelCacheTimer();
         cache?.stop();
         cache = undefined;
@@ -249,6 +251,10 @@ function start() {
         return new conversation_cache_1.ConversationCache(route, () => (!life.signal.aborted || closing) && routeVersion === version && (0, validation_1.conversation)(location.href)?.url === route.url, (snapshot) => {
             if (clearing || resetting || closing)
                 return;
+            cachedPromptOrder.clear();
+            for (const row of snapshot.rows)
+                if (row.messageId)
+                    cachedPromptOrder.set(row.messageId, row.order);
             usesVirtualization ||= snapshot.virtualized;
             const cached = new Map(snapshot.rows.map((row) => [row.key, row]));
             const newRows = index.snapshot().some((row) => {
@@ -465,7 +471,7 @@ function start() {
         return !life.signal.aborted && !outgoingBlocked && chat && (0, validation_1.conversation)(location.href)?.url === chat.url
             ? (0, dom_adapter_1.conversationArea)(document) : null;
     }
-    function navigate(resolve, identity, unavailable = 'Original unavailable.') {
+    function navigate(resolve, identity, unavailable = 'Original unavailable.', assistantAnchor = false) {
         const route = chat;
         const area = (0, dom_adapter_1.conversationArea)(document);
         const scroller = (0, dom_adapter_1.scrollContainer)(area);
@@ -475,7 +481,23 @@ function start() {
         }
         const canRemount = route && (0, dom_adapter_1.virtualizedTimeline)(area) === scroller && (identity.turnId || identity.promptId);
         setNotice('Locating the original in ChatGPT.');
-        void runOperation(scroller, false, session => navigator.land(session, resolve, canRemount ? () => (0, host_1.hostPosition)(session, route, identity) : undefined), result => {
+        void runOperation(scroller, false, session => {
+            if (!canRemount)
+                return navigator.land(session, resolve);
+            return (0, host_1.navigateWithHistory)(session, route, identity, locate => navigator.land(session, resolve, locate), () => lastRendered.some(row => (identity.turnId && row.turnId === identity.turnId) ||
+                (identity.promptId && row.messageId === identity.promptId)), () => {
+                // An assistant anchor can use the user prompt paired with its saved turn.
+                const candidates = messages.filter(row => {
+                    if (identity.turnId && row.turnId !== identity.turnId)
+                        return false;
+                    if (assistantAnchor)
+                        return !!identity.turnId;
+                    return !identity.promptId || row.messageId === identity.promptId;
+                });
+                const prompt = candidates.length === 1 ? candidates[0]?.messageId : undefined;
+                return !!prompt && (0, host_1.isOlderCachedPrompt)(route, prompt, cachedPromptOrder);
+            }, () => setNotice('Loading older ChatGPT history for this jump.'));
+        }, result => {
             if (result === 'found') {
                 clearSelection();
                 setNotice('Original visible in ChatGPT.');
@@ -524,7 +546,7 @@ function start() {
             }, {
                 ...(owner.messageId ? { promptId: owner.messageId } : {}),
                 ...(owner.turnId ? { turnId: owner.turnId } : {}),
-            }, 'Anchor unavailable.');
+            }, 'Anchor unavailable.', owner.role === 'assistant');
         }
     }
     function syncRoute() {

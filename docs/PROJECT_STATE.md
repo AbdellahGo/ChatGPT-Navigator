@@ -1,6 +1,6 @@
-# Project state for 2.0.1
+# Project state for 2.0.2
 
-The extension source, tests, manifest and build now live at the repository root. `.build` holds generated or locally retained artifacts. V1.1.3 at `6cec7069de060317434d1e0eef4d788eb94e4dd8` remains the accepted live baseline, with the local recovery ZIP retained. V2.0.1 uses the existing saved-data key and schema for favorites, anchors, collections and preferences.
+The user accepted V2.0.1 on live ChatGPT for full question loading, mounted and unmounted navigation, and element-based Smart Anchors. V2.0.1 is the stable baseline. Its source is available at Git commit `c97ec0e` and its release ZIP is retained locally. V2.0.2 uses the existing saved-data key and schema for favorites, anchors, collections and preferences.
 
 ## Navigation and history
 
@@ -8,9 +8,15 @@ The extension source, tests, manifest and build now live at the repository root.
 - A jump resolves the freshest message identity through the visible transcript, prior verified mapping or renderer entry membership. Text, history order and coordinates alone cannot establish identity.
 - One click drives the complete transaction for messages, favorites, collections and anchors. It can correct changing geometry within fixed limits, verifies an unobstructed viewport intersection after layout settles and then highlights the exact original. Escape, the Cancel jump control, a trusted wheel input and route changes cancel pending work.
 - Pagination tracks the request generation and cursor chain. Missing or unlinked response pages leave coverage partial. Authoritative snapshots prune detached obsolete rows and prevent a stale session cache from restoring them. Renderer coverage remains independent of the question index.
+- V2.0.2 can page older history during a jump after refresh. A validated renderer miss, a current ChatGPT history response indicating an older page, and the restored prompt's order establish eligibility. The pager and one automatic navigation retry use the same cancellable operation. Targets without enough order or renderer evidence remain unavailable.
 - Browser coverage uses an unpacked MV3 build, real input and hit-testing against a synthetic virtualized transcript. The Firefox MIT attribution and Chrome behavioral analysis are in the security and navigation research documents.
 
-## Verification
+## V2.0.2 verification
+
+- Type checking, the production build and all 29 unit and packaged-artifact tests passed. The added tests cover a single hydration retry, stopping as soon as the target becomes reachable, cancellation, repeat jumps, and rejection of unrelated failures.
+- Chrome failed during Crashpad startup. The targeted Edge Chromium run timed out during offline fixture navigation before reaching the new browser assertions. V2.0.2 live acceptance is pending.
+
+## V2.0.1 development verification
 
 - Type checking, the production build and all 26 unit and packaged-artifact tests passed.
 - A real unpacked Edge Chromium 158 run passed the four navigation/pagination scenarios covering accumulated discovery, full synthetic history, unmounted exact landing after geometry changed, and blocked-mount/cancellation handling. The layout-changing jump took 674 ms with two observed viewport movements. The browser test checked the original prompt's exact ID and hit-tested viewport visibility. These measurements are from the synthetic fixture.
