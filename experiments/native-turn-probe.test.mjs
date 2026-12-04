@@ -37,10 +37,11 @@ test('one list request must mount and reveal the exact previously absent prompt'
           const bubble = unit.appendChild(document.createElement('p'));
           bubble.setAttribute('data-user-message-bubble', '');
           bubble.textContent = 'Synthetic question';
-          bubble.__reactFiber$fixture = { return: owner };
+          bubble.__reactFiber$fixture = owner.child = { return: owner };
+          root.child = owner;
           return bubble;
         }
-        const trial = prepareTurnTrial(location.href, mount(wanted));
+        const trial = prepareNativeTurnDiagnostic(location.href, mount(wanted));
         const already = await trial.jump();
         mount(neighbor);
         const absent = trial.state();
@@ -75,10 +76,10 @@ test('one list request must mount and reveal the exact previously absent prompt'
     const r = execution.result.value;
     assert.equal(r.already.status, 'visible');
     assert.equal(r.absent.status, 'unmounted');
-    for (const item of [r.missing, r.duplicate]) {
-      assert.equal(item.status, 'list-or-entry-unavailable');
-      assert.equal(item.nativeCalls, 0);
-    }
+    assert.equal(r.missing.status, 'matching-owner-unavailable');
+    assert.equal(r.duplicate.discovery.capabilities.scrollToKey, 'ambiguous-candidates');
+    assert.equal(r.missing.nativeCalls, 0);
+    assert.equal(r.duplicate.nativeCalls, 0);
     assert.equal(r.result.exactVisible, true);
     assert.equal(r.result.nativeCalls, 1);
     assert.equal(r.selected, true);

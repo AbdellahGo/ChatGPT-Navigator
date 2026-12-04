@@ -1,6 +1,6 @@
-# Navigation investigation · 3 December 2026
+# Navigation investigation · 3–4 December 2026
 
-**Decision.** Use V1.1.3 as the recovery baseline. Keep its explicit scan and session index. For a known, unmounted prompt, the strongest candidate is one request to the active ChatGPT list by its turn key, followed by independent verification of the original user bubble in the viewport. The installed competitor and two independent sources provide evidence for native list facilities. Only the local experiment has exercised our implementation. Authenticated acceptance is outstanding.
+**Decision.** Use V1.1.3 as the recovery baseline. Keep its explicit scan and session index. The first authenticated trial confirmed detachment and failed before invoking a native navigation method. The revised experiment independently tests the installed competitor’s primary mechanism, a keyed geometry read, and identifies eligible direct list commands. Live acceptance of either path remains open.
 
 ## Recovery
 
@@ -34,7 +34,7 @@ Verified the specified package in Chrome Profile 1: **ChatGPT Conversation Navig
 
 This explains two plausible fast experiences on the user's 24-question chat. Cached viewer selection can display a question immediately. The host jump can also land directly when ChatGPT already knows that row's geometry. The user's observation is valid evidence of usability. It does not distinguish the paths, establish actual DOM detachment, or measure latency.
 
-The competitor requests `tabs`, `storage` and continuing access to ChatGPT host patterns. Its page-world fetch wrapper, transfer of replies through document events, and file URL handling exceed this project's data boundary. No packaged application license authorizing reuse was found. No competitor code was executed or incorporated.
+The competitor requests `tabs`, `storage` and continuing access to ChatGPT host patterns. Its page-world fetch wrapper, transfer of replies through document events, and file URL handling exceed what this diagnostic needs. No packaged application license authorizing reuse was found. No competitor code was executed or incorporated.
 
 ## Independent source review
 
@@ -50,33 +50,54 @@ The competitor requests `tabs`, `storage` and continuing access to ChatGPT host 
 
 A local static parser counted structural attributes only. In the top, middle and bottom-shaped captures available here (`chatgpt-top.html`, `chatgpt-middle.html`, `real-chatgpt-dom.html`), respectively **9, 2 and 3** accepted-prompt IDs matched a turn key. None of those keys was an HTML `id`; none of the captures contained a fragment link or an `aria-controls` binding to a question. The timeline was a region, and the URL-shaped identity can be checked against the conversation-selection target. The two composer navigation buttons are separate controls. No capture was executed. No raw identifiers or message text are included here.
 
-This supports exact DOM verification **after** a mount. A fragment link or `scrollIntoView` needs a resolvable element or a cooperating host handler. We found no evidence of an addressable URL or stable native per-question control that remounts these absent rows in this layout. A future visible, ID-bound host control would be preferable. First-party history access could enumerate messages but still would not mount an element. It is unnecessary for this experiment and outside the approved data boundary.
+This supports exact DOM verification **after** a mount. A fragment link or `scrollIntoView` needs a resolvable element or a cooperating host handler. We found no evidence of an addressable URL or stable native per-question control that remounts these absent rows in this layout. A future visible, ID-bound host control would be preferable. First-party history access could enumerate messages but still would not mount an element. The revised research authorization permits narrowly scoped MAIN-world inspection and authorized first-party access. This diagnostic needs no history request.
 
-## One-call experiment
+## First experiment and authenticated outcome
 
-`experiments/native-turn-probe.js` is a standalone DevTools Snippet. It is absent from both production bundles. The user authorized one undocumented list method on a designated synthetic conversation. The snippet pins the caller-supplied exact URL and selection-target UUID, records a visible user prompt and turn ID, and requires **both** to be absent on the subsequent jump. It starts at a mounted user bubble and examines only its bounded React owner ancestry and the committed alternate. It checks conversation identity, unique list props, unique message membership and matching turn key. It invokes only `scrollToKey`, once. It has no history loader, viewport writes, fetch hook, extension storage or worker channel.
+The original probe at commit `4d67461` started at a mounted user bubble's React attachment, climbed its owner chain, and required the same props object to hold the conversation ID, `entries` and `turnListApi.scrollToKey`. It also required one list, one matching message entry and the captured turn key. Each failure returned the same status. Its synthetic browser fixture previously produced one verified remount in 96 ms with a programmed 70 ms mount delay.
 
-Completion requires the exact prompt under the exact turn in the active timeline, with an unobscured point inside the clipped bubble for two frames. Escape, a wheel event, `cancel()`, a route change or a 3.5 s deadline ends verification and signals cancellation to the host. A changed API might ignore an abort signal. A renderer with ownership outside the scoped ancestry will return unavailable. The probe deliberately does not walk the whole React tree.
+On **4 December 2026**, the user ran that probe on the authorized authenticated conversation. They counted **3 mounted questions, 3 mounted turns and 3 virtualized turn wrappers**. The previously captured target reported **unmounted**. Repeated jumps returned **list-or-entry-unavailable** with **zero native calls**. This localizes the failure to discovery. The earlier output cannot identify the failed predicate. Support for `scrollToKey`, its runtime behavior and its live latency remain undetermined.
 
-**Executed results.** The installed Chrome could not start the repository's isolated headless test process (Crashpad pipe failure). The Edge retry also did not complete successfully. The same fixture body ran in the connected browser against a temporary loopback page. A synthetic host removed the row, then mounted it after a programmed 70 ms delay. Its one keyed request produced a verified visible original bubble in **96 ms**, with **zero adapter scroll writes**. Missing API, duplicate entry and changed route produced zero calls. A cancelled request left the target absent. This checks the probe's contract with a fake list, including its failure paths. It does not establish that the real ChatGPT owner exposes this method, or predict its timing.
+### What the competitor does differently
 
-**Live status.** The supplied synthetic URL was authorized. The connected browser interfaces did not expose the authenticated Chrome tab and the Windows native connection was unavailable. No authenticated probe or comparative benchmark was executed by the investigator. No user identifiers need to be recorded to finish the test.
+Reinspection of the installed 1.4.0 package confirmed the following in `mainWorldInterceptor.js`. `findVirtualizer` starts at the timeline **scroller**, climbs up to 25 fiber parents and searches child and sibling branches. It looks at each hook's state and the object held in its `current` ref for a geometry method. It permits up to 20,000 fibers and 400 hooks per fiber. `virtualizerFor` tests whether a cached handle recognizes the requested key and rediscovers it on a miss. The geometry event handler reads the resulting interval. The UI bundle separately uses the host's start offset and rechecks the original bubble. This geometry path has no prerequisite for an exposed entries array or a named props API. None of the installed code was run or reused.
 
-### Run the reviewed trial in the designated synthetic conversation
+A hook on a sibling, a ref on another owner, a stale React attachment, a different list/entry shape, or a target missing from the loaded entries could each explain the old result. A synthetic case now reproduces a sibling hook ref supplying geometry while *no* entries array or props API exists. No live evidence identifies that case as the one on the user's page.
 
-1. Disable other navigation extensions and reload the synthetic chat. Use its canonical HTTPS `/c/<uuid>` URL. In Chrome DevTools → Sources → Snippets, create a snippet containing the local `experiments/native-turn-probe.js`. Review it and run it in the top page. Loading the definition alone does nothing.
-2. Visit the first synthetic question in ChatGPT's original timeline. In Elements inspect the user bubble or a child. In Console run `const trial = prepareTurnTrial('EXACT_SYNTHETIC_CHAT_URL', $0)` with the actual address substituted. Verify `trial.state().status` is `visible`.
-3. Scroll away manually. Wait for `trial.state().status` to return `unmounted`. An offscreen but mounted row is a separate control case. If the chat never unmounts the turn, record that precondition failure.
-4. Run `await trial.jump()`. Success requires `initiallyUnmounted: true`, `nativeCalls: 1` and `exactVisible: true`. Confirm visually in the original conversation as well. A failure result with zero calls identifies a missing prerequisite. A timeout after one call means the requested result was not verified. Do not retry with geometry or another method as part of this test.
-5. To test cancellation, arm again while the target is unmounted and run `const pending = trial.jump(); trial.cancel(); await pending`. To dispose, reload the synthetic tab. Share only statuses, times and counts.
+## Current consolidated diagnostic
+
+File: `experiments/native-turn-probe.js`. This is a standalone DevTools Snippet outside the production build. It captures the selected visible original bubble's prompt and turn identities, pins the exact top-frame route and transcript, and produces two comparable snapshots: at capture and after unmount. It outputs fixed labels, counts and booleans. URLs, IDs, transcripts, React objects, pixel offsets and native exception text stay out of the report. It uses no privileged extension API, storage, fetch hooks or external communications.
+
+Discovery starts at the scroller, transcript and a mounted user bubble. It resolves DOM attachments against React's current tree, inspects direct owners and bounded nearby branches, and checks props APIs, fiber/props refs, hook state and hook refs. It prunes portals, other transcript hosts, unrelated DOM branches and explicitly foreign conversation owners. The subtree walk is bounded to the nearest 25 ancestors and the enclosing main landmark when present. Hitting a traversal limit disables navigation. Several references to the same API object count as one handle.
+
+| Diagnostic field or status | What it establishes |
+|---|---|
+| `attachments`, `react-fiber-unavailable`, `committed-owner-unavailable` | Shows which starting elements expose React and whether their attachments resolve to committed children. |
+| `matching-owner-unavailable`, `conversation-identity-mismatch`, `native-list-api-unavailable` | Separates absent ownership evidence, explicitly foreign owners, and absence of a particular callable method. Counts include observed route matches and foreign owners. |
+| `entry-list-unavailable`, `target-entry-unavailable`, `turn-key-mismatch` | Distinguishes missing entry metadata, missing prompt membership and a matching prompt under a different turn key. |
+| `ambiguous-candidates`, `discovery-limit` | Multiple eligible handles or conflicting entry evidence prevent selection for that method. Incomplete traversal prevents all movement. |
+| `candidates[].geometry` | The geometry method is queried independently for the target key, another mounted turn, and a random unknown key. Each outcome is classified as valid, absent, invalid or threw. A valid target range is live evidence that the handle answered, even when controls prevent moving the viewport. |
+| `coordinateCheck`, `geometry-unverified` | Before using an offset, the mounted control range must overlap the measured DOM control in the actual scroller; the target must return a distinct range and the unknown key must return no range. An unknown-key exception is reported and conservatively blocks a geometry jump. |
+| `capabilities`, `sources` | Reports each method independently and where the handle was found. Discovery never calls either navigation method. |
+
+**Movement.** A jump requires both the captured turn and prompt to be absent in the active timeline. Automatic selection prefers one verified host geometry reading and writes its exact start offset once. A verified `scrollToKey` or `scrollToMessage` handle can instead receive one command. Either callable must be bound to the correct conversation and a unique matching prompt/turn entry on the same owner chain. Entries on an unrelated sibling cannot authorize the call. There are no estimated positions, retry scrolls or fallback after an attempted move. Success requires hit-testing a point on the exact original bubble in the clipped viewport for two frames. Escape, wheel, route changes and the 3.5 s deadline stop observation. Only the keyed method receives an abort signal. A dispatched scroll or a host message command cannot be unwound by cancelling verification.
+
+### One local run on the designated conversation
+
+1. Disable other navigators and reload the authorized test conversation. Scroll the target question into view. In DevTools **Elements**, inspect its original user bubble or a child.
+2. In **Sources → Snippets** run the complete local `experiments/native-turn-probe.js` in the **top** page context. In Console run `var navTrial = prepareNativeTurnDiagnostic(location.href, $0); navTrial.state()`. Expect **visible**. This also captures the initial capability report without moving the viewport.
+3. Scroll away manually and let the view settle. Run **`JSON.stringify(await navTrial.run(), null, 2)`**. This single result includes the capture snapshot, the unmounted discovery report and the outcome of at most one navigation command. If the result still says **mounted** or **visible**, the precondition has not occurred. The user can share the returned JSON without sharing any conversation contents.
+4. For a read-only test, `navTrial.diagnose()` runs geometry checks alone. To isolate one eligible method on a fresh unmount, use `await navTrial.jump('scrollToKey')`, `await navTrial.jump('scrollToMessage')`, or `await navTrial.jump('getEntryGeometry')`. A `ready` flag establishes eligibility; only `exactVisible: true` establishes a verified landing. `nativeCalls` counts navigation commands, `geometryReads` counts reads and `viewportWrites` counts diagnostic scroll writes. The manual run in step 3 is sufficient for the initial report.
+
+**Verification on 4 December.** Eight synthetic Node tests passed (`node --test experiments/native-discovery.test.mjs`). They exercise the failure distinctions, checked hook/ref geometry, separate owner and entry levels, committed alternates, duplicate and foreign handles, bounded traversal, exact ID commands and route isolation. Type checking and the 21 existing unit/artifact tests also passed. The separate browser test command was attempted and Chrome exited during Crashpad startup before executing assertions. Direct access to the authorized Chrome tab was unavailable. The revised diagnostic has no authenticated geometry, mount or timing result yet.
 
 ## Comparable benchmark and decision gate
 
 | Condition | V1.1.3 | V1.1.4 | Competitor 1.4.0 | One-call experiment |
 |---|---|---|---|---|
-| Reported authenticated use | Accepted | Erratic jumps, failed acceptance | First of 24 appeared directly after waiting | Pending |
+| Reported authenticated use | Accepted | Erratic jumps, failed acceptance | First of 24 appeared directly after waiting | Original probe confirmed unmount; zero navigation calls |
 | Verified unmount, same viewport, click-to-visible time and exact ID | Unmeasured | Unmeasured | Unmeasured | Unmeasured live |
-| Programmatic scroll operations / sequential traversal on that run | Unknown | Unknown | Unknown | Unknown for host internals |
+| Programmatic scroll operations / sequential traversal on that run | Unknown | Unknown | Unknown | Zero commands from original live probe; revised trial pending |
 
 Use the same synthetic chat, viewport, zoom, initial reading position and loading state for each run. Enable one tested extension at a time and reload between arms. Run the snippet arm with both extensions disabled. For competitor trials the user operates its **jump to ChatGPT** action and observes the original bubble. Its own viewer is a separate control. Run first, last, nearby and distant targets, then repeat after unmounting and after refreshing/reactivating the session cache. Include a cancellation and an unavailable target; record failures alongside successes.
 
