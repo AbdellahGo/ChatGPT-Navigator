@@ -2,6 +2,7 @@ import { selectionRange, type RenderedMessage } from './dom-adapter';
 import { messageKey, preview, type Locator } from '../security/validation';
 import type { SavedMessage } from '../storage/model';
 import type { CachedPrompt } from '../security/session-cache';
+import type { History } from '../page/history';
 
 export const TEXTLESS = 'Message without visible text';
 export interface ScrollHint {
@@ -40,6 +41,8 @@ export class MessageIndex {
   private transient = new WeakMap<HTMLElement, number>();
   private nextTransient = 0;
   private accumulated = new Map<string, Observation>();
+  private hostOrder = new Map<string, number>();
+  private authoritative = false;
 
   build(rendered: RenderedMessage[], conversationId: string): MountedMessage[] {
     const seen = new Set<string>();
@@ -81,13 +84,16 @@ export class MessageIndex {
 
   clear(): void {
     this.accumulated.clear();
+    this.hostOrder.clear();
+    this.authoritative = false;
     this.transient = new WeakMap();
     this.nextTransient = 0;
   }
 
   snapshot(): CachedPrompt[] {
-    return [...this.accumulated.values()].sort((a, b) => a.order - b.order).map(({ message, order }) => {
-      const row: CachedPrompt = { key: message.key, text: message.text, order: Math.round(order * 100) / 100 };
+    return this.ordered([...this.accumulated.values()]).map(({ message, order }, ordinal) => {
+      const row: CachedPrompt = { key: message.key, text: message.text,
+        order: this.hostOrder.size ? ordinal : Math.round(order * 100) / 100 };
       if (message.messageId) row.messageId = message.messageId;
       if (message.turnId) row.turnId = message.turnId;
       if (message.position) row.position = { top: Math.round(message.position.top), extent: Math.round(message.position.extent) };
@@ -95,9 +101,48 @@ export class MessageIndex {
     });
   }
 
+  mergeHistory(history: History, conversationId: string): void {
+    this.hostOrder = new Map(history.prompts.map(({ id }, order) => [id, order]));
+    this.authoritative = history.authoritative === true;
+    if (this.authoritative) {
+      for (const [key, { message }] of this.accumulated) {
+        if (!message.element?.isConnected && message.messageId && !this.hostOrder.has(message.messageId)) this.accumulated.delete(key);
+      }
+    }
+    const newRows: CachedPrompt[] = [];
+    for (const [order, { id, text, turnId }] of history.prompts.entries()) {
+      const key = messageKey(conversationId, { kind: 'message', id });
+      const existing = this.accumulated.get(key);
+      if (existing) {
+        if (!existing.message.element?.isConnected) existing.message.text = text;
+        if (turnId) existing.message.turnId = turnId;
+      } else {
+        newRows.push({ key, messageId: id, text, order, ...(turnId ? { turnId } : {}) });
+      }
+    }
+    this.restore(newRows, conversationId);
+  }
+
+  private ordered(rows: Observation[]): Observation[] {
+    const sorted = rows.sort((a, b) => a.order - b.order);
+    if (!this.hostOrder.size) return sorted;
+    // Keep host history in branch order, weaving observed-only prompts before
+    // the next matching row when their local mount order offers a reference.
+    let next = this.hostOrder.size;
+    const ranks = new Map<Observation, number>();
+    for (let i = sorted.length - 1; i >= 0; i--) {
+      const row = sorted[i]!;
+      const rank = this.hostOrder.get(row.message.messageId ?? '');
+      if (rank !== undefined) next = rank;
+      ranks.set(row, rank ?? next - 0.5);
+    }
+    return sorted.sort((a, b) => ranks.get(a)! - ranks.get(b)!);
+  }
+
   restore(rows: CachedPrompt[], conversationId: string): void {
     for (const { key, messageId, turnId, text, order, position } of rows) {
       if (this.accumulated.has(key)) continue;
+      if (this.authoritative && messageId && !this.hostOrder.has(messageId)) continue;
       const locator: Locator | undefined = messageId ? { kind: 'message', id: messageId }
         : turnId ? { kind: 'turn', id: turnId } : undefined;
       if (!locator) continue;
@@ -141,10 +186,11 @@ export class MessageIndex {
         continue;
       }
       const estimate = aligned ? rebase(prior.order, overlaps) : prior.order;
+      const position = prior.message.position;
       this.accumulated.set(key, {
         order: estimate,
-        // Rebase chronology only. Keep the last physically measured hint intact.
-        message: { ...prior.message, element: undefined },
+        message: { ...prior.message, element: undefined,
+          ...(position && overlaps.length && aligned ? { position: { top: Math.max(0, estimate), extent } } : {}) },
       });
     }
     for (const [key, entry] of current) {
@@ -155,7 +201,7 @@ export class MessageIndex {
     const rows = [...this.accumulated.values()].filter(({ message }) =>
       message.element || !turns.has(message.turnId) || current.has(message.key));
     rows.push(...[...current.values()].filter(({ message }) => !this.accumulated.has(message.key)));
-    return rows.sort((a, b) => a.order - b.order).map(({ message }, index) => ({ ...message, ordinal: index + 1 }));
+    return this.ordered(rows).map(({ message }, index) => ({ ...message, ordinal: index + 1 }));
   }
 }
 

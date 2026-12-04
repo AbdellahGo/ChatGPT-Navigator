@@ -4,16 +4,16 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const intermediate = join(root, '.build');
+const intermediate = join(root, '.build', 'compiled');
 const dist = join(root, 'dist');
 
 function compile() {
   const localTsc = join(root, 'node_modules', 'typescript', 'bin', 'tsc');
-  const args = ['-p', 'tsconfig.json', '--outDir', '.build'];
+  const args = ['-p', 'tsconfig.json', '--outDir', '.build/compiled'];
   const result = existsSync(localTsc)
     ? spawnSync(process.execPath, [localTsc, ...args], { cwd: root, stdio: 'inherit' })
     : process.platform === 'win32'
-      ? spawnSync('tsc -p tsconfig.json --outDir .build', { cwd: root, stdio: 'inherit', shell: true })
+      ? spawnSync('tsc -p tsconfig.json --outDir .build/compiled', { cwd: root, stdio: 'inherit', shell: true })
       : spawnSync('tsc', args, { cwd: root, stdio: 'inherit' });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error('TypeScript compilation failed');
@@ -57,6 +57,7 @@ function build() {
   }
   writeFileSync(join(dist, 'background.js'), background);
   writeFileSync(join(dist, 'content.js'), content);
+  writeFileSync(join(dist, 'page.js'), bundle('page/index.js'));
   console.log('Built unpacked Chrome extension in dist/');
 }
 

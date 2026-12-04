@@ -1,11 +1,18 @@
 # Changelog
 
-## 1.1.4
+## 2.0.1
 
-- Open mounted targets immediately. Remount unmounted prompts and saved element anchors using bounded position probes, chronological neighbors, and exact target checks after DOM updates.
-- Keep the last measured prompt position separate from rebased ordering estimates. Existing session-cache records remain readable.
-- Offer **Cancel search** and an explicit **Search entire conversation** action after a quick miss. Failed or cancelled searches restore the reading position when possible.
-- Add an unpacked Chrome benchmark for delayed rendering, changed heights, stale hints in both directions, cancellation, and explicit deep search.
+- Consolidate the V2 extension into the repository root.
+- Discover and revalidate the renderer from the active scroller and nearby hook refs. Resolve native turn keys through explicit identity evidence.
+- Verify exact viewport visibility and support cancellation and bounded correction during layout changes.
+- Reconcile authoritative branch snapshots and track cursor-connected pagination separately from renderer availability.
+
+## 2.0.0 candidate
+
+- Current-conversation history paging and a ChatGPT-owned turn geometry jump.
+- Reuses the accepted V1.1.3 sidebar and storage formats.
+- Adds bundled attribution for the MIT-licensed Firefox history adaptation.
+- Unpacked browser and live acceptance pending.
 
 ## 1.1.3
 

@@ -1,9 +1,0 @@
-node_modules/
-.build/
-dist/
-*.zip
-/tests/fixtures/real-chatgpt-dom.html
-/tests/fixtures/real-chatgpt-dom(1).html
-/tests/fixtures/chatgpt-top.html
-/tests/fixtures/chatgpt-middle.html
-

@@ -28,7 +28,6 @@ interface Actions {
   top: () => void;
   scan: () => void;
   cancelScan: () => void;
-  jumpAction: () => void;
   jump: (message: IndexedMessage) => void;
   open: (item: SavedMessage | SavedAnchor) => void;
   write: (mutation: Mutation) => Promise<boolean>;
@@ -50,7 +49,7 @@ export class Sidebar {
   private readonly list = node('div', 'list');
   private readonly count = node('output', 'count');
   private readonly status = node('div', 'activity');
-  private readonly jumpControl = button('Cancel search', () => this.actions.jumpAction());
+  private readonly jumpCancel: HTMLButtonElement;
   private readonly cacheStatus = node('div', 'cache-status');
   private readonly search = node('input');
   private readonly searchBox = node('div', 'search');
@@ -187,9 +186,11 @@ export class Sidebar {
     );
     toolbar.append(this.count, tools);
     const footer = node('footer', 'footer');
-    this.jumpControl.hidden = true;
+    this.jumpCancel = button('Cancel jump', actions.cancelScan, { icon: 'close', iconOnly: true });
+    this.jumpCancel.hidden = true;
     footer.append(
-      this.status, this.jumpControl,
+      this.status,
+      this.jumpCancel,
       button('Local data settings', () => this.settings(), { icon: 'shield', iconOnly: true }),
     );
     this.resize.tabIndex = 0;
@@ -276,12 +277,8 @@ export class Sidebar {
     this.renderStatus();
   }
 
-  setJumpAction(label?: 'Cancel search' | 'Search entire conversation'): void {
-    this.jumpControl.hidden = !label;
-    if (label) {
-      this.jumpControl.textContent = label;
-      this.jumpControl.setAttribute('aria-label', label);
-    }
+  setJumping(active: boolean): void {
+    this.jumpCancel.hidden = !active;
   }
 
   setScanning(scanning: boolean): void {
@@ -400,7 +397,7 @@ export class Sidebar {
     if (this.tab === 'all') {
       const scan = this.scanning
         ? button('Cancel scan', this.actions.cancelScan, { icon: 'close', focus: 'scan-conversation' })
-        : button('Scan full conversation', this.actions.scan, { icon: 'search', className: 'button primary', focus: 'scan-conversation' });
+        : button('Load all questions', this.actions.scan, { icon: 'search', className: 'button primary', focus: 'scan-conversation' });
       this.list.append(this.section(scan));
       const rows = this.messages.map((live) => ({ key: live.key, live, saved: savedByKey.get(live.key) }));
       this.showRows(rows, needle, this.page ? 'Scroll through the conversation or refresh to discover messages.'

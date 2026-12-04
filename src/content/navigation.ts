@@ -1,5 +1,9 @@
 import { scrollContainer, selectionRange, topInset } from './dom-adapter';
 import type { MountedMessage } from './message-index';
+import { delay } from './host';
+import type { ScrollSession, TraversalResult } from './traversal';
+
+export interface JumpTarget { element: HTMLElement; range?: Range; key?: string }
 
 function behavior(): ScrollBehavior {
   return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth';
@@ -46,17 +50,77 @@ export class Navigation {
     for (const item of messages) this.observer.observe(item.element);
   }
 
-  jump(message: MountedMessage): boolean {
-    return this.jumpTo(message.element, undefined, message.key);
-  }
-
   reveal(element: HTMLElement): boolean {
     return this.scrollTo(element, selectionRange(element), 'instant');
   }
 
-  jumpTo(element: HTMLElement, range?: Range, key?: string): boolean {
-    range ??= selectionRange(element);
-    if (!this.scrollTo(element, range, behavior())) return false;
+  async land(session: ScrollSession, resolve: () => JumpTarget | undefined, locate?: () => Promise<number | undefined>): Promise<TraversalResult> {
+    const { scroller, signal, current, sample } = session;
+    const deadline = performance.now() + 4300;
+    let geometryWrites = 0;
+    let geometryQueries = 0;
+    let alignmentWrites = 0;
+    let lastOffset: number | undefined;
+    let lastGeometryCheck = -Infinity;
+    let previous: { target: HTMLElement; top: number; left: number; height: number; scroll: number } | undefined;
+    this.clearHighlight();
+    while (!signal.aborted && current() && performance.now() < deadline) {
+      sample();
+      if (signal.aborted || !current()) return 'cancelled';
+      const target = resolve();
+      if (target?.element.isConnected) {
+        const range = target.range ?? selectionRange(target.element);
+        const position = this.visiblePosition(scroller, target.element, range);
+        if (position) {
+          if (previous?.target === target.element && Math.abs(previous.top - position.top) < 2 &&
+              Math.abs(previous.left - position.left) < 2 && Math.abs(previous.height - position.height) < 2 &&
+              Math.abs(previous.scroll - scroller.scrollTop) < 2) {
+            this.mark(target.element, range, target.key);
+            return 'found';
+          }
+          previous = { target: target.element, top: position.top, left: position.left,
+            height: position.height, scroll: scroller.scrollTop };
+        } else {
+          previous = undefined;
+          if (alignmentWrites < 2 && this.scrollTo(target.element, range, 'instant')) alignmentWrites++;
+        }
+      } else {
+        previous = undefined;
+        if (locate && geometryQueries === 2 && lastOffset === undefined) return 'partial';
+        if (locate && geometryQueries < 4 && geometryWrites < 2 && performance.now() - lastGeometryCheck >= 400) {
+          geometryQueries++;
+          lastGeometryCheck = performance.now();
+          const offset = await locate();
+          if (!current() || signal.aborted) return 'cancelled';
+          if (offset !== undefined && (lastOffset === undefined || Math.abs(offset - lastOffset) >= 8)) {
+            scroller.scrollTo({ top: Math.max(0, offset - topInset(document, scroller)), behavior: 'instant' });
+            lastOffset = offset;
+            geometryWrites++;
+          }
+        }
+      }
+      await delay(session, 50);
+    }
+    return signal.aborted || !current() ? 'cancelled' : 'partial';
+  }
+
+  private visiblePosition(scroller: HTMLElement, element: HTMLElement, range?: Range): DOMRect | undefined {
+    const doc = element.ownerDocument;
+    const viewport = doc.documentElement;
+    const boundary = scroller === doc.scrollingElement ? undefined : scroller.getBoundingClientRect();
+    const position = (range ?? element).getBoundingClientRect();
+    const top = Math.max(position.top, boundary?.top ?? 0, 0);
+    const bottom = Math.min(position.bottom, boundary?.bottom ?? viewport.clientHeight, viewport.clientHeight);
+    const left = Math.max(position.left, boundary?.left ?? 0, 0);
+    const right = Math.min(position.right, boundary?.right ?? viewport.clientWidth, viewport.clientWidth);
+    if (bottom - top < Math.min(8, position.height) || right - left < Math.min(8, position.width) ||
+        position.width <= 0 || position.height <= 0) return;
+    for (const fraction of [0.25, 0.5, 0.75]) {
+      if (element.contains(doc.elementFromPoint(left + (right - left) * fraction, (top + bottom) / 2))) return position;
+    }
+  }
+
+  private mark(element: HTMLElement, range?: Range, key?: string): void {
     if (key) this.onActive(key);
     this.clearHighlight();
     if (range) {
@@ -73,7 +137,6 @@ export class Navigation {
       ], { duration: 1700, easing: 'ease-out' });
     }
     this.timer = setTimeout(() => this.clearHighlight(), 1750);
-    return true;
   }
 
   private scrollTo(element: HTMLElement, range: Range | undefined, motion: ScrollBehavior): boolean {

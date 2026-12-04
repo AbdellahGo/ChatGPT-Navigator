@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const require = createRequire(import.meta.url);
-const { observeConversation } = require('../.build/content/observer.js');
+const { observeConversation } = require('../.build/compiled/content/observer.js');
 
 test('observer debounces message changes and releases observers, timers and browser listeners on close', async (t) => {
   const mock = [];

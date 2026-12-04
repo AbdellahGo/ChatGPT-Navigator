@@ -265,11 +265,6 @@ export function affectsConversation(change: MutationRecord, area: HTMLElement | 
   return [...change.addedNodes, ...change.removedNodes].some(relevantNode);
 }
 
-export const REMOUNT_ATTRIBUTES = [
-  'data-turn-key', 'data-accepted-prompt-id', 'data-chatgpt-selection-message-id',
-  'data-dil-message-id', 'data-message-id', 'data-turn-id',
-];
-
 export const OBSERVED_ATTRIBUTES = [
   'data-message-id', 'data-turn-id', 'data-message-author-role', 'data-turn', 'class', 'style', 'hidden', 'aria-hidden', 'inert',
   'data-thread-user-message-navigation-content', 'data-app-action-timeline-scroll', 'data-thread-opening-skeleton',

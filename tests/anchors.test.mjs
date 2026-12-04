@@ -4,10 +4,10 @@ import { createRequire } from 'node:module';
 import { readFileSync } from 'node:fs';
 
 const require = createRequire(import.meta.url);
-const { parseAnchorLocator, parseAnchorInput, anchorDetails, isAnchorKey } = require('../.build/security/anchors.js');
-const { emptyState, parseState, STORAGE_KEY } = require('../.build/storage/model.js');
-const { Repository } = require('../.build/storage/repository.js');
-const { parseRequest, CHANNEL, isEligibleSender } = require('../.build/security/protocol.js');
+const { parseAnchorLocator, parseAnchorInput, anchorDetails, isAnchorKey } = require('../.build/compiled/security/anchors.js');
+const { emptyState, parseState, STORAGE_KEY } = require('../.build/compiled/storage/model.js');
+const { Repository } = require('../.build/compiled/storage/repository.js');
+const { parseRequest, CHANNEL, isEligibleSender } = require('../.build/compiled/security/protocol.js');
 
 const url = 'https://chatgpt.com/c/anchor-fixture';
 const other = 'https://chatgpt.com/c/elsewhere';
@@ -134,8 +134,8 @@ test('malformed stored anchors and unauthorized or malformed runtime requests ar
 test('release versions match without permissions or dependencies changing', () => {
   const data = (file) => JSON.parse(readFileSync(new URL('../' + file, import.meta.url), 'utf8'));
   const manifest = data('dist/manifest.json');
-  assert.equal(manifest.version, '1.1.4');
-  assert.equal(manifest.version_name, manifest.version);
+  assert.equal(manifest.version, '2.0.1');
+  assert.equal(manifest.version_name, manifest.version + ' candidate');
   assert.equal(data('package-lock.json').version, manifest.version);
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage']);
   assert.equal(data('package.json').version, manifest.version);

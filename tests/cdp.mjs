@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -27,6 +29,7 @@ export class Browser extends EventEmitter {
   #stream;
   #child;
   #log = '';
+  #connected;
 
   constructor(profile) {
     super();
@@ -43,23 +46,50 @@ export class Browser extends EventEmitter {
       '--disable-crashpad-for-testing',
       '--host-resolver-rules=MAP * ~NOTFOUND', '--window-size=1280,950', 'about:blank'];
     if (process.env.NAVIGATOR_TEST_NO_SANDBOX === '1') args.splice(-1, 0, '--no-sandbox');
-    if (windows) {
+    if (process.env.NAVIGATOR_TEST_LOOPBACK === '1') {
+      rmSync(join(profile, 'DevToolsActivePort'), { force: true });
+      args[1] = '--remote-debugging-port=0';
+      args.splice(2, 0, '--remote-debugging-address=127.0.0.1', '--no-proxy-server');
+      this.#child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      this.#connected = this.#connectLoopback(profile);
+      void this.#connected.catch(error => this.#stop(error));
+    } else if (windows) {
       const bridge = fileURLToPath(new URL('windows-chrome-pipe.py', import.meta.url));
       this.#child = spawn(process.env.NAVIGATOR_TEST_PYTHON || 'python', [bridge, executable, ...args],
         { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     } else {
       this.#child = spawn(executable, args, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
     }
-    this.#stream = windows ? this.#child.stdin : this.#child.stdio[3];
-    const output = windows ? this.#child.stdout : this.#child.stdio[4];
-    output.on('data', (data) => this.#receive(data));
-    this.#stream.on('error', (error) => this.#stop(error));
+    if (!this.#connected) {
+      this.#stream = windows ? this.#child.stdin : this.#child.stdio[3];
+      const output = windows ? this.#child.stdout : this.#child.stdio[4];
+      output.on('data', (data) => this.#receive(data));
+      this.#stream.on('error', (error) => this.#stop(error));
+    }
     this.#child.stderr.on('data', (data) => { this.#log = (this.#log + data.toString()).slice(-3200); });
     this.#child.on('error', (error) => this.#stop(error));
     this.#child.on('exit', (code) => this.#stop(new Error('Chrome closed (' + code + ')\n' + this.#log)));
   }
 
-  send(method, params = {}, sessionId) {
+  async #connectLoopback(profile) {
+    const socket = await until(async () => {
+      if (this.#closed) throw new Error('Browser exited during startup');
+      const [port, path] = (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split(/\r?\n/u);
+      if (!/^\d{1,5}$/u.test(port) || !/^\/devtools\/browser\/[a-f0-9-]+$/u.test(path)) return;
+      const connection = new WebSocket('ws://127.0.0.1:' + port + path);
+      await Promise.race([
+        once(connection, 'open'),
+        once(connection, 'error').then(() => { throw Error('Loopback WebSocket failed'); }),
+      ]);
+      return connection;
+    }, 'isolated browser loopback endpoint');
+    socket.addEventListener('message', event => this.#receive(Buffer.from(event.data + '\0')));
+    socket.addEventListener('close', () => this.#stop(new Error('Loopback browser closed')));
+    return socket;
+  }
+
+  async send(method, params = {}, sessionId) {
+    const socket = this.#connected ? await this.#connected : undefined;
     if (this.#closed) return Promise.reject(new Error('Chrome is closed\n' + this.#log));
     const id = ++this.#next;
     return new Promise((resolve, reject) => {
@@ -68,17 +98,22 @@ export class Browser extends EventEmitter {
         reject(new Error('CDP timed out: ' + method + '\n' + this.#log));
       }, 8000);
       this.#pending.set(id, { resolve, reject, timeout, method });
-      this.#stream.write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+      const message = JSON.stringify({ id, method, params, sessionId });
+      if (socket) socket.send(message);
+      else this.#stream.write(message + '\0');
     });
   }
 
   async close() {
-    if (this.#closed) return;
+    if (this.#child.exitCode !== null || this.#child.signalCode !== null) return;
     const exited = once(this.#child, 'exit').catch(() => undefined);
-    await this.send('Browser.close').catch(() => undefined);
-    this.#stream.end();
+    if (!this.#closed) await this.send('Browser.close').catch(() => undefined);
+    this.#stream?.end();
     await Promise.race([exited, delay(2500, undefined, { ref: false })]);
-    if (!this.#closed) this.#child.kill();
+    if (this.#child.exitCode === null && this.#child.signalCode === null) {
+      this.#child.kill();
+      await Promise.race([exited, delay(2000, undefined, { ref: false })]);
+    }
   }
 
   #receive(data) {
@@ -122,13 +157,15 @@ export class Page {
     const page = new Page(browser, targetId, sessionId);
     const serve = (event, sender) => {
       if (sender !== sessionId) return;
-      const fixture = fixtures.get(event.request.url);
+      const fixture = event.request.url === 'https://chatgpt.com/c/offline'
+        ? '<!doctype html><title>Offline test bootstrap</title>' : fixtures.get(event.request.url);
       const { requestId } = event;
       if (!fixture) requests.push(event.request.url);
       const response = fixture
         ? page.send('Fetch.fulfillRequest', { requestId, responseCode: 200,
           responseHeaders: [
-            { name: 'Content-Type', value: 'text/html; charset=utf-8' },
+            { name: 'Content-Type', value: new URL(event.request.url).pathname.startsWith('/backend-api/')
+              ? 'application/json' : 'text/html; charset=utf-8' },
             { name: 'Content-Security-Policy', value: policy },
           ], body: Buffer.from(fixture).toString('base64') })
         : page.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
@@ -138,6 +175,12 @@ export class Page {
     await page.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
     await page.send('Page.enable');
     await page.send('DOM.enable');
+    if (process.env.NAVIGATOR_TEST_LOOPBACK === '1') {
+      await page.send('Page.navigate', { url: 'data:text/html,Navigator%20offline%20fixture' });
+      await page.evaluate('document.readyState');
+      await page.send('Network.enable');
+      await page.navigate('https://chatgpt.com/c/offline');
+    }
     return page;
   }
 

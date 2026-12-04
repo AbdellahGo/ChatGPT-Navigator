@@ -1,8 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionCache } from '../.build/storage/session-cache.js';
-import { CACHE_TEXT_LIMIT, CACHE_TTL, parseCacheSnapshot } from '../.build/security/session-cache.js';
-import { CHANNEL, parseRequest } from '../.build/security/protocol.js';
+import { SessionCache } from '../.build/compiled/storage/session-cache.js';
+import { CACHE_TEXT_LIMIT, CACHE_TTL, parseCacheSnapshot } from '../.build/compiled/security/session-cache.js';
+import { CHANNEL, parseRequest } from '../.build/compiled/security/protocol.js';
 
 const route = { id: 'fixture', url: 'https://chatgpt.com/c/fixture' };
 const other = { id: 'other', url: 'https://chatgpt.com/c/other' };

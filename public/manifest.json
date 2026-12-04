@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
-  "minimum_chrome_version": "106",
+  "minimum_chrome_version": "111",
   "name": "ChatGPT Navigator",
-  "version": "1.1.4",
-  "version_name": "1.1.4",
+  "version": "2.0.1",
+  "version_name": "2.0.1 candidate",
   "description": "Search your ChatGPT messages and save precise anchors in conversations locally.",
   "permissions": ["activeTab", "scripting", "storage"],
   "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://chatgpt.com/*"], "js": ["page.js"], "world": "MAIN", "run_at": "document_start" }
+  ],
   "action": {
     "default_title": "Open ChatGPT Navigator",
     "default_icon": { "16": "icons/16.png", "32": "icons/32.png" }

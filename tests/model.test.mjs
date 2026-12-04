@@ -4,12 +4,12 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { conversation, isChatPage, messageKey, preview } = require('../.build/security/validation.js');
-const { CHANNEL, isEligibleSender, parseRequest } = require('../.build/security/protocol.js');
-const { emptyState, applyMutation, parseState, STORAGE_KEY } = require('../.build/storage/model.js');
-const { Repository } = require('../.build/storage/repository.js');
-const { MessageIndex, resolveSaved } = require('../.build/content/message-index.js');
-const { searchKey, findMatches } = require('../.build/content/search.js');
+const { conversation, isChatPage, messageKey, preview } = require('../.build/compiled/security/validation.js');
+const { CHANNEL, isEligibleSender, parseRequest } = require('../.build/compiled/security/protocol.js');
+const { emptyState, applyMutation, parseState, STORAGE_KEY } = require('../.build/compiled/storage/model.js');
+const { Repository } = require('../.build/compiled/storage/repository.js');
+const { MessageIndex, resolveSaved } = require('../.build/compiled/content/message-index.js');
+const { searchKey, findMatches } = require('../.build/compiled/content/search.js');
 
 const url = 'https://chatgpt.com/c/synthetic-a';
 const other = 'https://chatgpt.com/c/synthetic-b';
@@ -159,10 +159,13 @@ test('production uses the expected Manifest V3 permissions and bundled assets on
   const manifest = JSON.parse(readFileSync(new URL('manifest.json', dist)));
   assert.equal(manifest.manifest_version, 3);
   assert.deepEqual(manifest.permissions, ['activeTab', 'scripting', 'storage']);
-  for (const forbidden of ['host_permissions', 'optional_host_permissions', 'content_scripts', 'externally_connectable',
+  for (const forbidden of ['host_permissions', 'optional_host_permissions', 'externally_connectable',
     'web_accessible_resources', 'update_url']) assert.ok(!(forbidden in manifest));
   assert.match(manifest.content_security_policy.extension_pages, /connect-src 'none'/u);
-  assert.deepEqual(readdirSync(dist).sort(), ['background.js', 'content.js', 'icons', 'manifest.json']);
+  assert.deepEqual(manifest.content_scripts, [
+    { matches: ['https://chatgpt.com/*'], js: ['page.js'], world: 'MAIN', run_at: 'document_start' },
+  ]);
+  assert.deepEqual(readdirSync(dist).sort(), ['THIRD_PARTY_NOTICES.txt', 'background.js', 'content.js', 'icons', 'manifest.json', 'page.js']);
   for (const [size, path] of Object.entries(manifest.icons)) {
     const png = readFileSync(new URL(path, dist));
     assert.equal(png.toString('hex', 0, 8), '89504e470d0a1a0a');
